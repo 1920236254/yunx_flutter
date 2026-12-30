@@ -35,7 +35,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
   @override
   void initState() {
     super.initState();
-    if (!AppPlatform.isDesktop) unawaited(_loadPermissions());
+    if (AppPlatform.isAndroid) unawaited(_loadPermissions());
   }
 
   Future<void> _loadPermissions() async {
@@ -78,7 +78,7 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
               ],
             ),
             const SizedBox(height: 20),
-            if (!AppPlatform.isDesktop) ...[
+            if (AppPlatform.isAndroid) ...[
               const _SectionLabel('通知与后台'),
               _SettingsCard(
                 children: [
