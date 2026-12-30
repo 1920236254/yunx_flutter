@@ -32,7 +32,10 @@ class AppSettings extends ChangeNotifier {
   static const clipboardSuggestEnabledKey = 'clipboard_suggest_enabled';
   static const downloadThreadsKey = 'download_threads';
   static const downloadThreadsPrefix = 'download_threads_';
-  static const defaultDownloadThreads = 8;
+  static const downloadThreadsRecommendationVersionKey =
+      'download_threads_recommendation_version';
+  static const downloadThreadsRecommendationVersion = 1;
+  static const defaultDownloadThreads = 16;
   static const maxDownloadThreads = 512;
   static const downloadThreadOptions = <int>[
     1,
@@ -46,6 +49,41 @@ class AppSettings extends ChangeNotifier {
     256,
     512,
   ];
+
+  /// 各平台实测/经验推荐线程数；未手动覆盖的平台直接使用这里的值。
+  static const downloadThreadRecommendations = <String, int>{
+    'quark': 16,
+    'uc': 16,
+    'xunlei': 8,
+    'baidu': 16,
+    'c139': 16,
+    'pan123': 16,
+    'pan115': 8,
+    'guangya': 8,
+    'ilanzou': 8,
+    'lanzou': 4,
+    'github': 16,
+  };
+
+  static const downloadThreadNotes = <String, String>{
+    'quark': '推荐 16 线程：单连接限速明显，16 线程可跑满且不易触发并发限制',
+    'uc': '推荐 16 线程：与夸克同源 CDN，16 线程稳定',
+    'xunlei': '推荐 8 线程：过高可能被 CDN 拒绝 Range',
+    'baidu': '推荐 16 线程：单连接限速，16 线程提速明显',
+    'c139': '推荐 16 线程：移动 CDN 16 线程稳定',
+    'pan123': '推荐 16 线程：本身不限速，16 线程足够跑满',
+    'pan115': '推荐 8 线程：单连接已很快，并发过高容易触发风控',
+    'guangya': '推荐 8 线程：保守并发更稳，速度受限时可手动调到 16',
+    'ilanzou': '推荐 8 线程：直链 CDN 并发适中即可',
+    'lanzou': '推荐 4 线程：小文件为主，高并发容易触发风控',
+    'github': '推荐 16 线程：Release 资源支持 Range，16 线程较稳',
+  };
+
+  static int recommendedDownloadThreadsFor(String? platform) {
+    if (platform == null || platform.isEmpty) return defaultDownloadThreads;
+    return downloadThreadRecommendations[platform] ?? defaultDownloadThreads;
+  }
+
   static const maxConcurrentDownloadsKey = 'max_concurrent_downloads';
   static const defaultMaxConcurrentDownloads = 3;
   static const maxConcurrentDownloadOptions = <int>[1, 2, 3, 5, 8];
@@ -103,7 +141,9 @@ class AppSettings extends ChangeNotifier {
   bool get ignoreSslCert => _ignoreSslCert;
 
   int downloadThreadsFor(String platform) =>
-      _platformDownloadThreads[platform] ?? _downloadThreads;
+      _platformDownloadThreads[platform] ??
+      downloadThreadRecommendations[platform] ??
+      _downloadThreads;
 
   /// Android 12+ 系统壁纸取色；0 表示不可用。
   int get systemSeedColor => _systemSeedColor;
@@ -155,6 +195,18 @@ class AppSettings extends ChangeNotifier {
                 ),
               ),
         );
+      final storedThreadVersion =
+          int.tryParse(values[downloadThreadsRecommendationVersionKey] ?? '') ??
+          0;
+      if (storedThreadVersion < downloadThreadsRecommendationVersion) {
+        _downloadThreads = defaultDownloadThreads;
+        _platformDownloadThreads.clear();
+        await _clearStoredThreadKeys(values.keys);
+        await _write(
+          downloadThreadsRecommendationVersionKey,
+          '$downloadThreadsRecommendationVersion',
+        );
+      }
       if (_darkMode < 0 || _darkMode > 2) _darkMode = 0;
       if (_themeColorMode < 0 || _themeColorMode > 2) _themeColorMode = 0;
       if (_appIconVariant != 0 && _appIconVariant != 1) _appIconVariant = 0;
@@ -243,6 +295,32 @@ class AppSettings extends ChangeNotifier {
   }
 
   Future<void> clearDownloadDirectory() => setDownloadDirectory('', 'Download');
+
+  /// 清掉手动线程覆盖，让各平台回到推荐值（通用线程也恢复默认）。
+  Future<void> restoreRecommendedDownloadThreads() async {
+    try {
+      final rows = await _db.select(_db.settings).get();
+      await _clearStoredThreadKeys(rows.map((row) => row.key));
+    } catch (_) {
+      // 清理落库失败时仍恢复本次运行态，下次启动会由版本迁移重试
+    }
+    _downloadThreads = defaultDownloadThreads;
+    _platformDownloadThreads.clear();
+    notifyListeners();
+    await _write(
+      downloadThreadsRecommendationVersionKey,
+      '$downloadThreadsRecommendationVersion',
+    );
+  }
+
+  Future<void> _clearStoredThreadKeys(Iterable<String> keys) async {
+    for (final key in keys) {
+      if (key != downloadThreadsKey && !key.startsWith(downloadThreadsPrefix)) {
+        continue;
+      }
+      await (_db.delete(_db.settings)..where((t) => t.key.equals(key))).go();
+    }
+  }
 
   /// Windows 下载完成后在资源管理器里定位文件（批量下载只弹一次）。
   Future<void> setOpenFolderAfterDownload(bool value) async {
