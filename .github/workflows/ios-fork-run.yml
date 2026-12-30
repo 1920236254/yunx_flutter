@@ -1,0 +1,175 @@
+name: ios-fork-run
+
+on:
+  push:
+    paths:
+      - '.github/ios_app_kick.txt'
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: '3.50.0'
+
+jobs:
+  ios:
+    name: iOS 未签名 IPA（Gopeed 定制 iOS 内核）
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: flutter
+
+      - name: 下载并同步最新源码
+        env:
+          FILES: |
+            https://aka.doubaocdn.com/s/TgWxyTKnei lib/data/download/download_storage.dart
+            https://aka.doubaocdn.com/s/djkW830tQe lib/data/download/lan_share_server.dart
+            https://aka.doubaocdn.com/s/rqeP2N7Jwz lib/features/download/download_page.dart
+            https://aka.doubaocdn.com/s/GUrmvYdexK lib/features/download/download_controller.dart
+            https://aka.doubaocdn.com/s/0O8F3RwP1d tool/ios/AppDelegate.swift
+            https://aka.doubaocdn.com/s/GDASz8uUJw tool/ios/apply_ios_patches.py
+            https://aka.doubaocdn.com/s/oeY1srIszC test/download_directory_test.dart
+            https://aka.doubaocdn.com/s/7OAuE9V50i test/lan_share_server_test.dart
+        run: |
+          set -euo pipefail
+          while read -r url path; do
+            [ -z "$url" ] && continue
+            mkdir -p "$(dirname "$path")"
+            curl -fsSL --retry 3 "$url" -o "$path"
+          done <<< "$FILES"
+          git config user.name "yunx-ci"
+          git config user.email "yunx-ci@users.noreply.github.com"
+          git add lib/data/download/download_storage.dart lib/data/download/lan_share_server.dart lib/features/download/download_page.dart lib/features/download/download_controller.dart tool/ios/AppDelegate.swift tool/ios/apply_ios_patches.py test/download_directory_test.dart test/lan_share_server_test.dart
+          if ! git diff --cached --quiet; then
+            git commit -m "补齐 iOS 保存到本地、自定义下载目录与长按分享/删除/发送到电脑"
+            git push origin HEAD:flutter
+          fi
+
+      - name: Checkout Gopeed 源码
+        uses: actions/checkout@v4
+        with:
+          repository: GopeedLab/gopeed
+          ref: main
+          path: gopeed-src
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'gopeed-src/go.mod'
+          cache-dependency-path: 'gopeed-src/go.sum'
+
+      - name: 写入云析 iOS 专用 Gopeed 绑定
+        run: |
+          set -euo pipefail
+          mkdir -p gopeed-src/bind/yunxios
+          cat > gopeed-src/bind/yunxios/main.go <<'GO'
+          package libgopeed
+
+          import (
+          	"encoding/json"
+          	"errors"
+
+          	"github.com/GopeedLab/gopeed/pkg/rest"
+          	"github.com/GopeedLab/gopeed/pkg/rest/model"
+          )
+
+          // Start 按调用方传入的配置（监听地址、API Token、存储目录）启动 Gopeed REST 服务。
+          // 上游 bind/mobile 强制 NativeMode=true，会忽略传入的 address/apiEnable/apiToken，
+          // 改读持久化配置里的 API.Enable（首次启动默认 false），返回 (0, nil)。
+          // 云析 Dart 侧依赖 127.0.0.1:0 随机端口 + 每次启动随机 apiToken，因此关闭 NativeMode。
+          func Start(cfg string) (int, error) {
+          	var config model.StartConfig
+          	if err := json.Unmarshal([]byte(cfg), &config); err != nil {
+          		return 0, err
+          	}
+          	config.ProductionMode = true
+          	config.NativeMode = false
+          	port, err := rest.Start(&config)
+          	if err != nil {
+          		return 0, err
+          	}
+          	if port <= 0 {
+          		return 0, errors.New("gopeed: API server did not start (port 0)")
+          	}
+          	return port, nil
+          }
+
+          func Stop() {
+          	rest.Stop()
+          }
+          GO
+          gofmt -l gopeed-src/bind/yunxios/main.go || true
+
+      - name: Install gomobile
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Build Gopeed iOS xcframework（云析定制）
+        working-directory: gopeed-src
+        run: |
+          set -euo pipefail
+          gomobile init
+          go get golang.org/x/mobile/bind
+          gomobile bind \
+            -tags nosqlite \
+            -ldflags="-w -s -checklinkname=0" \
+            -o "$RUNNER_TEMP/Gopeed.xcframework" \
+            -target=ios \
+            github.com/GopeedLab/gopeed/bind/yunxios
+          ls -la "$RUNNER_TEMP/Gopeed.xcframework/ios-arm64/Gopeed.framework"
+          echo "===== exported symbols ====="
+          grep -n "FOUNDATION_EXPORT" "$RUNNER_TEMP/Gopeed.xcframework/ios-arm64/Gopeed.framework/Headers/Libgopeed.objc.h"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: 依赖解析
+        run: flutter pub get
+
+      - name: 生成 iOS 工程并打补丁
+        run: |
+          set -euo pipefail
+          flutter create --platforms=ios --org com.yunx --project-name yunx .
+          rm -f test/widget_test.dart yunx.iml flutter_*.log
+          python3 tool/ios/apply_ios_patches.py
+
+      - name: 安装 Gopeed 内核到 iOS 工程
+        run: |
+          set -euo pipefail
+          mkdir -p ios/Frameworks
+          rm -rf ios/Frameworks/Gopeed.xcframework
+          cp -R "$RUNNER_TEMP/Gopeed.xcframework" ios/Frameworks/Gopeed.xcframework
+          ls -la ios/Frameworks/Gopeed.xcframework/ios-arm64/Gopeed.framework | head -20
+
+      - name: 生成 iOS 应用图标
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/iconvenv"
+          "$RUNNER_TEMP/iconvenv/bin/pip" install --quiet pillow
+          "$RUNNER_TEMP/iconvenv/bin/python" tool/ios/gen_app_icons.py
+
+      - name: 构建 iOS release（未签名）
+        run: flutter build ios --release --no-codesign
+
+      - name: 打包并发布未签名 IPA
+        run: |
+          set -euo pipefail
+          APP=build/ios/iphoneos/Runner.app
+          test -d "$APP" || { echo "::error::未找到 $APP"; ls -la build/ios 2>/dev/null || true; exit 1; }
+          rm -rf Payload yunx-ios-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry yunx-ios-unsigned.ipa Payload
+          rm -rf Payload
+          ls -lh yunx-ios-unsigned.ipa
+          TAG="ios-macos-26-intel-$(date -u +%Y%m%d-%H%M%S)"
+          echo "release tag: $TAG"
+          gh release create "$TAG" yunx-ios-unsigned.ipa --prerelease --title "$TAG" --notes "云析 iOS 未签名 IPA：支持下载完成后保存到本地、自定义下载目录、长按分享/删除/发送到电脑"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
