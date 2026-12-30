@@ -1,0 +1,66 @@
+name: ios-fork-run
+
+# 仅用于 fork 上即时触发 iOS 构建（不合并到上游，产出 IPA 后删除本文件）。
+on:
+  push:
+    branches: [flutter]
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: '3.50.0'
+
+jobs:
+  ios:
+    name: iOS 未签名 IPA
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: 依赖解析
+        run: flutter pub get
+
+      - name: 生成 iOS 工程并打补丁
+        run: |
+          set -euo pipefail
+          flutter create --platforms=ios --org com.yunx --project-name yunx .
+          rm -f test/widget_test.dart yunx.iml flutter_*.log
+          python3 tool/ios/apply_ios_patches.py
+
+      - name: 生成 iOS 应用图标
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/iconvenv"
+          "$RUNNER_TEMP/iconvenv/bin/pip" install --quiet pillow
+          "$RUNNER_TEMP/iconvenv/bin/python" tool/ios/gen_app_icons.py
+
+      - name: 构建 iOS release（未签名）
+        run: flutter build ios --release --no-codesign
+
+      - name: 打包并发布未签名 IPA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          APP=build/ios/iphoneos/Runner.app
+          test -d "$APP" || { echo "::error::未找到 $APP"; ls -la build/ios 2>/dev/null || true; exit 1; }
+          rm -rf Payload yunx-ios-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry yunx-ios-unsigned.ipa Payload
+          rm -rf Payload
+          ls -lh yunx-ios-unsigned.ipa
+          TAG="ios-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$TAG" yunx-ios-unsigned.ipa \
+            --prerelease \
+            --title "iOS 未签名 IPA $TAG" \
+            --target "$GITHUB_SHA" \
+            --notes "云析 YunX iOS 未签名 IPA（LiveContainer / 自签证书重签后安装）"
