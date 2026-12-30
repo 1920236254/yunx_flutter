@@ -136,6 +136,55 @@ void main() {
     );
   });
 
+  test('iOS 下载目录走原生文件夹选择，完成文件走系统导出面板', () async {
+    const channel = MethodChannel('yunx/download_storage');
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          if (call.method == 'pickDirectory') {
+            return {
+              'uri': '/var/mobile/Containers/Shared/AppGroup/云析下载',
+              'name': '云析下载',
+            };
+          }
+          return null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
+
+    const storage = DownloadStorage(iosOverride: true, desktopOverride: true);
+    expect(storage.usesIOS, isTrue);
+
+    final directory = await storage.pickDirectory();
+    expect(directory?.uri, '/var/mobile/Containers/Shared/AppGroup/云析下载');
+    expect(directory?.name, '云析下载');
+    expect(calls.last.method, 'pickDirectory');
+
+    await storage.open(
+      uri: '/var/mobile/Containers/Data/Application/云析/Documents/Downloads/文件.bin',
+      mimeType: 'application/octet-stream',
+    );
+    expect(calls.last.method, 'openFile');
+    expect(
+      calls.last.arguments['path'],
+      '/var/mobile/Containers/Data/Application/云析/Documents/Downloads/文件.bin',
+    );
+    expect(calls.last.arguments['mimeType'], 'application/octet-stream');
+
+    await storage.share(
+      uri: '/var/mobile/Containers/Data/Application/云析/Documents/Downloads/文件.bin',
+      mimeType: 'application/octet-stream',
+    );
+    expect(calls.last.method, 'shareFile');
+    expect(
+      calls.last.arguments['path'],
+      '/var/mobile/Containers/Data/Application/云析/Documents/Downloads/文件.bin',
+    );
+  });
+
   test('Windows 桌面保存会复制到自定义目录并自动避开重名', () async {
     final temp = await Directory.systemTemp.createTemp('yunx-download-test-');
     addTearDown(() async {

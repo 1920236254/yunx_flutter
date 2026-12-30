@@ -1,6 +1,7 @@
 import Flutter
 import Photos
 import UIKit
+import UniformTypeIdentifiers
 import WebKit
 
 @main
@@ -27,18 +28,25 @@ import WebKit
 /// 这里用纯 Flutter 通道补齐运行必需的部分：
 /// - `yunx/system`：openUrl / systemAccentColor / setAppIconVariant
 /// - `yunx/webview_cookie`：getCookie / clearCookies（webview_flutter 不暴露 WKWebView Cookie）
-/// - `yunx/download_storage`：saveImage（保存图片到系统相册）
+/// - `yunx/download_storage`：saveImage（保存图片到系统相册）/ pickDirectory（选择自定义下载目录）/
+///   openFile（弹出系统「存储到文件」导出已下载文件）
 /// - `yunx/gopeed`：start / stop（调用 Gopeed.xcframework 里的 Go 内核）
 ///
 /// 其余通道（download_service、permissions、legacy_crypto、auth_backup 等）
 /// Dart 侧已有降级处理，这里不注册。
-final class YunxIOSBridge {
+final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate {
   private static var shared: YunxIOSBridge?
+  private static let downloadFolderBookmarkKey = "yunx.ios.download_folder_bookmark"
 
   private let systemChannel: FlutterMethodChannel
   private let cookieChannel: FlutterMethodChannel
   private let storageChannel: FlutterMethodChannel
   private let gopeedChannel: FlutterMethodChannel
+  private var pickDirectoryResult: FlutterResult?
+  private var exportResult: FlutterResult?
+  private var shareResult: FlutterResult?
+  private var scopedFolderURL: URL?
+  private var scopedFolderActive = false
 
   static func register(with registrar: FlutterPluginRegistrar) {
     let bridge = YunxIOSBridge(messenger: registrar.messenger())
@@ -50,6 +58,7 @@ final class YunxIOSBridge {
     cookieChannel = FlutterMethodChannel(name: "yunx/webview_cookie", binaryMessenger: messenger)
     storageChannel = FlutterMethodChannel(name: "yunx/download_storage", binaryMessenger: messenger)
     gopeedChannel = FlutterMethodChannel(name: "yunx/gopeed", binaryMessenger: messenger)
+    super.init()
 
     systemChannel.setMethodCallHandler { [weak self] call, result in
       self?.handleSystem(call, result: result)
@@ -63,6 +72,7 @@ final class YunxIOSBridge {
     gopeedChannel.setMethodCallHandler { [weak self] call, result in
       self?.handleGopeed(call, result: result)
     }
+    restoreScopedFolderAccess()
   }
 
   // MARK: - yunx/gopeed
@@ -173,13 +183,24 @@ final class YunxIOSBridge {
     return host == domain || host.hasSuffix("." + domain)
   }
 
-  // MARK: - yunx/download_storage (saveImage)
+  // MARK: - yunx/download_storage (saveImage / pickDirectory / openFile)
 
   private func handleStorage(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
-    guard call.method == "saveImage" else {
+    switch call.method {
+    case "saveImage":
+      handleSaveImage(call, result: result)
+    case "pickDirectory":
+      handlePickDirectory(result: result)
+    case "openFile":
+      handleExportFile(call, result: result)
+    case "shareFile":
+      handleShareFile(call, result: result)
+    default:
       result(FlutterMethodNotImplemented)
-      return
     }
+  }
+
+  private func handleSaveImage(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
     guard let args = call.arguments as? [String: Any],
       let typed = args["bytes"] as? FlutterStandardTypedData
     else {
@@ -216,6 +237,185 @@ final class YunxIOSBridge {
           }
         }
       )
+    }
+  }
+
+  private func handlePickDirectory(result: @escaping FlutterResult) {
+    guard pickDirectoryResult == nil && exportResult == nil && shareResult == nil else {
+      result(FlutterError(code: "busy", message: "文件选择器已打开", details: nil))
+      return
+    }
+    guard let host = topViewController() else {
+      result(FlutterError(code: "no_view_controller", message: "未找到可展示选择器的界面", details: nil))
+      return
+    }
+    let picker = UIDocumentPickerViewController(
+      forOpeningContentTypes: [UTType.folder],
+      asCopy: false
+    )
+    picker.delegate = self
+    picker.allowsMultipleSelection = false
+    pickDirectoryResult = result
+    host.present(picker, animated: true)
+  }
+
+  private func handleExportFile(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard let args = call.arguments as? [String: Any],
+      let rawPath = args["path"] as? String,
+      !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
+      result(FlutterError(code: "bad_args", message: "文件路径为空", details: nil))
+      return
+    }
+    let fileURL = URL(fileURLWithPath: rawPath)
+    guard FileManager.default.fileExists(atPath: fileURL.path) else {
+      result(FlutterError(code: "not_found", message: "文件不存在", details: nil))
+      return
+    }
+    guard pickDirectoryResult == nil && exportResult == nil && shareResult == nil else {
+      result(FlutterError(code: "busy", message: "文件选择器已打开", details: nil))
+      return
+    }
+    guard let host = topViewController() else {
+      result(FlutterError(code: "no_view_controller", message: "未找到可展示选择器的界面", details: nil))
+      return
+    }
+    let picker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
+    picker.delegate = self
+    exportResult = result
+    host.present(picker, animated: true)
+  }
+
+  private func handleShareFile(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard let args = call.arguments as? [String: Any],
+      let rawPath = args["path"] as? String,
+      !rawPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    else {
+      result(FlutterError(code: "bad_args", message: "文件路径为空", details: nil))
+      return
+    }
+    let fileURL = URL(fileURLWithPath: rawPath)
+    guard FileManager.default.fileExists(atPath: fileURL.path) else {
+      result(FlutterError(code: "not_found", message: "文件不存在", details: nil))
+      return
+    }
+    guard pickDirectoryResult == nil && exportResult == nil && shareResult == nil else {
+      result(FlutterError(code: "busy", message: "文件选择器已打开", details: nil))
+      return
+    }
+    guard let host = topViewController() else {
+      result(FlutterError(code: "no_view_controller", message: "未找到可展示分享面板的界面", details: nil))
+      return
+    }
+    let sheet = UIActivityViewController(activityItems: [fileURL], applicationActivities: nil)
+    if let popover = sheet.popoverPresentationController {
+      popover.sourceView = host.view
+      popover.sourceRect = CGRect(
+        x: host.view.bounds.midX,
+        y: host.view.bounds.midY,
+        width: 0,
+        height: 0
+      )
+      popover.permittedArrowDirections = []
+    }
+    shareResult = result
+    sheet.completionWithItemsHandler = { [weak self] _, _, _, _ in
+      DispatchQueue.main.async {
+        guard let self, let pending = self.shareResult else { return }
+        self.shareResult = nil
+        pending(nil)
+      }
+    }
+    host.present(sheet, animated: true)
+  }
+
+  private func topViewController() -> UIViewController? {
+    let windows = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .flatMap { $0.windows }
+    var top =
+      windows.first(where: { $0.isKeyWindow })?.rootViewController
+      ?? windows.first?.rootViewController
+    while let presented = top?.presentedViewController {
+      top = presented
+    }
+    return top
+  }
+
+  /// 记录用户选择的下载目录：开启 security-scoped 访问并持久化书签，下次启动自动恢复。
+  private func configureScopedFolder(_ url: URL) {
+    if let previous = scopedFolderURL, scopedFolderActive {
+      previous.stopAccessingSecurityScopedResource()
+    }
+    scopedFolderURL = url
+    scopedFolderActive = url.startAccessingSecurityScopedResource()
+    do {
+      let bookmark = try url.bookmarkData(
+        options: [.minimalBookmark],
+        includingResourceValuesForKeys: nil,
+        relativeTo: nil
+      )
+      UserDefaults.standard.set(bookmark, forKey: Self.downloadFolderBookmarkKey)
+    } catch {
+      UserDefaults.standard.removeObject(forKey: Self.downloadFolderBookmarkKey)
+    }
+  }
+
+  private func restoreScopedFolderAccess() {
+    guard let bookmark = UserDefaults.standard.data(forKey: Self.downloadFolderBookmarkKey) else {
+      return
+    }
+    var stale = false
+    do {
+      let url = try URL(
+        resolvingBookmarkData: bookmark,
+        options: [.withoutUI],
+        relativeTo: nil,
+        bookmarkDataIsStale: &stale
+      )
+      scopedFolderURL = url
+      scopedFolderActive = url.startAccessingSecurityScopedResource()
+      if stale,
+        let fresh = try? url.bookmarkData(
+          options: [.minimalBookmark],
+          includingResourceValuesForKeys: nil,
+          relativeTo: nil
+        )
+      {
+        UserDefaults.standard.set(fresh, forKey: Self.downloadFolderBookmarkKey)
+      }
+    } catch {
+      UserDefaults.standard.removeObject(forKey: Self.downloadFolderBookmarkKey)
+    }
+  }
+
+  // MARK: - UIDocumentPickerDelegate
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    if let result = pickDirectoryResult {
+      pickDirectoryResult = nil
+      guard let url = urls.first else {
+        result(nil)
+        return
+      }
+      configureScopedFolder(url)
+      result(["uri": url.path, "name": url.lastPathComponent])
+      return
+    }
+    if let result = exportResult {
+      exportResult = nil
+      result(nil)
+    }
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    if let result = pickDirectoryResult {
+      pickDirectoryResult = nil
+      result(nil)
+    }
+    if let result = exportResult {
+      exportResult = nil
+      result(nil)
     }
   }
 }

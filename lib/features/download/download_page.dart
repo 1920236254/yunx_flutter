@@ -8,7 +8,9 @@
 
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
 
 import '../../app/navigation/app_top_bar.dart';
 import '../../app/navigation/main_tab.dart';
@@ -17,6 +19,7 @@ import '../../core/platform.dart';
 import '../../data/db/app_database.dart';
 import '../../data/download/download_models.dart';
 import '../../data/download/download_storage.dart';
+import '../../data/download/lan_share_server.dart';
 import '../../ui/download_live_stats.dart';
 import '../../ui/format.dart';
 import '../../ui/snackbar.dart';
@@ -267,16 +270,18 @@ class _TaskCard extends StatelessWidget {
     return pieces.join(' · ');
   }
 
+  bool get _isIOS => AppPlatform.isIOS;
+
   IconData get _actionIcon => _isRunning
       ? Icons.pause
       : _isDone
-      ? Icons.open_in_new
+      ? (_isIOS ? Icons.save_alt : Icons.open_in_new)
       : Icons.play_arrow;
 
   String get _actionTooltip => _isRunning
       ? '暂停'
       : _isDone
-      ? '打开'
+      ? (_isIOS ? '保存到本地' : '打开')
       : '继续';
 
   Future<void> _installApk(BuildContext context) async {
@@ -301,11 +306,20 @@ class _TaskCard extends StatelessWidget {
     }
   }
 
+  Future<void> _openSavedFile(BuildContext context) async {
+    try {
+      await controller.open(task.id);
+    } catch (error) {
+      if (!context.mounted) return;
+      showYunxSnackBar(context, _isIOS ? '保存到本地失败：$error' : '打开文件失败：$error');
+    }
+  }
+
   void _onAction(BuildContext context) {
     if (_isRunning) {
       unawaited(controller.pause(task.id));
     } else if (_isDone) {
-      unawaited(controller.open(task.id));
+      unawaited(_openSavedFile(context));
     } else {
       unawaited(controller.resume(task.id));
     }
@@ -334,141 +348,171 @@ class _TaskCard extends StatelessWidget {
         duration: const Duration(milliseconds: 240),
         curve: Curves.easeOutCubic,
         alignment: Alignment.topCenter,
-        child: Card(
-          elevation: 0,
-          margin: EdgeInsets.zero,
-          color: scheme.surfaceContainerLow,
-          shape: RoundedRectangleBorder(borderRadius: shapes.large),
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Container(
-                      width: 40,
-                      height: 40,
-                      decoration: BoxDecoration(
-                        color: scheme.surfaceContainerHighest,
-                        shape: BoxShape.circle,
-                      ),
-                      child: Icon(
-                        Icons.insert_drive_file_outlined,
-                        size: 20,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            task.fileName,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodyLarge?.copyWith(
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _statusLine,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              color: failed
-                                  ? scheme.error
-                                  : scheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (AppPlatform.isAndroid &&
-                        _isDone &&
-                        task.fileName.toLowerCase().endsWith('.apk'))
-                      IconButton(
-                        onPressed: () => _installApk(context),
-                        icon: Icon(Icons.system_update, color: scheme.primary),
-                        tooltip: '安装',
-                      ),
-                    IconButton(
-                      onPressed: () => _onAction(context),
-                      icon: Icon(
-                        _actionIcon,
-                        color: _isFailed ? scheme.error : scheme.primary,
-                      ),
-                      tooltip: _actionTooltip,
-                    ),
-                  ],
-                ),
-                AnimatedSize(
-                  duration: const Duration(milliseconds: 240),
-                  curve: Curves.easeOutCubic,
-                  alignment: Alignment.topCenter,
-                  child: _isDone
-                      ? const SizedBox(width: double.infinity)
-                      : Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            DownloadLiveStatsLine(
-                              text: live,
-                              connecting:
-                                  task.status == DownloadStatus.queued ||
-                                  (task.status == DownloadStatus.downloading &&
-                                      (stats?.bytesPerSecond ?? 0) <= 0),
-                              retainLast: task.status == DownloadStatus.paused,
-                              color: scheme.primary,
-                            ),
-                            WavyProgress(
-                              value: _progress,
-                              color: scheme.primary,
-                              trackColor: scheme.surfaceContainerHighest,
-                              waving: _isRunning,
-                            ),
-                            const SizedBox(height: 8),
-                          ],
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: _isDone ? () => unawaited(_openSavedFile(context)) : null,
+          onLongPress: () => _showTaskActions(context),
+          child: Card(
+            elevation: 0,
+            margin: EdgeInsets.zero,
+            color: scheme.surfaceContainerLow,
+            shape: RoundedRectangleBorder(borderRadius: shapes.large),
+            child: Padding(
+              padding: const EdgeInsets.all(14),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 40,
+                        height: 40,
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerHighest,
+                          shape: BoxShape.circle,
                         ),
-                ),
-                if (failed) ...[
-                  Text(
-                    task.error,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: scheme.error,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                ],
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        _footer,
-                        style: theme.textTheme.labelSmall?.copyWith(
+                        child: Icon(
+                          Icons.insert_drive_file_outlined,
+                          size: 20,
                           color: scheme.onSurfaceVariant,
                         ),
                       ),
-                    ),
-                    TextButton.icon(
-                      onPressed: () => _confirmDelete(context),
-                      icon: Icon(
-                        Icons.delete_outline,
-                        size: 14,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              task.fileName,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              _statusLine,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                color: failed
+                                    ? scheme.error
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (AppPlatform.isAndroid &&
+                          _isDone &&
+                          task.fileName.toLowerCase().endsWith('.apk'))
+                        IconButton(
+                          onPressed: () => _installApk(context),
+                          icon: Icon(
+                            Icons.system_update,
+                            color: scheme.primary,
+                          ),
+                          tooltip: '安装',
+                        ),
+                      IconButton(
+                        onPressed: () => _onAction(context),
+                        icon: Icon(
+                          _actionIcon,
+                          color: _isFailed ? scheme.error : scheme.primary,
+                        ),
+                        tooltip: _actionTooltip,
+                      ),
+                    ],
+                  ),
+                  AnimatedSize(
+                    duration: const Duration(milliseconds: 240),
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: _isDone
+                        ? const SizedBox(width: double.infinity)
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              DownloadLiveStatsLine(
+                                text: live,
+                                connecting:
+                                    task.status == DownloadStatus.queued ||
+                                    (task.status ==
+                                            DownloadStatus.downloading &&
+                                        (stats?.bytesPerSecond ?? 0) <= 0),
+                                retainLast:
+                                    task.status == DownloadStatus.paused,
+                                color: scheme.primary,
+                              ),
+                              WavyProgress(
+                                value: _progress,
+                                color: scheme.primary,
+                                trackColor: scheme.surfaceContainerHighest,
+                                waving: _isRunning,
+                              ),
+                              const SizedBox(height: 8),
+                            ],
+                          ),
+                  ),
+                  if (failed) ...[
+                    Text(
+                      task.error,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
                         color: scheme.error,
                       ),
-                      label: Text('删除', style: TextStyle(color: scheme.error)),
-                      style: TextButton.styleFrom(
-                        visualDensity: VisualDensity.compact,
-                        padding: const EdgeInsets.symmetric(horizontal: 8),
-                      ),
                     ),
+                    const SizedBox(height: 4),
                   ],
-                ),
-              ],
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          _footer,
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                      if (_isDone && _isIOS)
+                        TextButton.icon(
+                          onPressed: () => unawaited(_openSavedFile(context)),
+                          icon: Icon(
+                            Icons.save_alt,
+                            size: 16,
+                            color: scheme.primary,
+                          ),
+                          label: Text(
+                            '保存到本地',
+                            style: TextStyle(color: scheme.primary),
+                          ),
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                        ),
+                      TextButton.icon(
+                        onPressed: () => _confirmDelete(context),
+                        icon: Icon(
+                          Icons.delete_outline,
+                          size: 14,
+                          color: scheme.error,
+                        ),
+                        label: Text(
+                          '删除',
+                          style: TextStyle(color: scheme.error),
+                        ),
+                        style: TextButton.styleFrom(
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.symmetric(horizontal: 8),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -478,6 +522,255 @@ class _TaskCard extends StatelessWidget {
 
   Future<void> _confirmDelete(BuildContext context) {
     return _confirmDeleteTask(context, controller, task);
+  }
+
+  Future<void> _showTaskActions(BuildContext context) async {
+    final action = await showModalBottomSheet<_TaskAction>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        final scheme = theme.colorScheme;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                child: Text(
+                  task.fileName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium,
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  _TaskActionButton(
+                    icon: Icons.share_outlined,
+                    label: '分享',
+                    onTap: _isDone
+                        ? () =>
+                              Navigator.of(sheetContext).pop(_TaskAction.share)
+                        : null,
+                  ),
+                  _TaskActionButton(
+                    icon: Icons.delete_outline,
+                    label: '删除',
+                    color: scheme.error,
+                    onTap: () =>
+                        Navigator.of(sheetContext).pop(_TaskAction.delete),
+                  ),
+                  _TaskActionButton(
+                    icon: Icons.computer_outlined,
+                    label: '发送到电脑',
+                    onTap: _isDone
+                        ? () =>
+                              Navigator.of(sheetContext)
+                                  .pop(_TaskAction.sendToComputer)
+                        : null,
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (!context.mounted || action == null) return;
+    switch (action) {
+      case _TaskAction.share:
+        await _shareFile(context);
+      case _TaskAction.delete:
+        await _confirmDelete(context);
+      case _TaskAction.sendToComputer:
+        await _sendToComputer(context);
+    }
+  }
+
+  Future<void> _shareFile(BuildContext context) async {
+    try {
+      final row = await controller.repository.byId(task.id);
+      if (row == null || row.saveUri.isEmpty) {
+        throw const DownloadException('文件不存在');
+      }
+      await controller.storage.share(uri: row.saveUri, mimeType: row.mimeType);
+    } catch (error) {
+      if (context.mounted) showYunxSnackBar(context, '分享失败：$error');
+    }
+  }
+
+  Future<void> _sendToComputer(BuildContext context) async {
+    final server = LanShareServer.instance;
+    String url;
+    try {
+      final row = await controller.repository.byId(task.id);
+      if (row == null || row.saveUri.isEmpty) {
+        throw const DownloadException('文件不存在');
+      }
+      var path = row.saveUri.trim();
+      if (path.startsWith('file://')) {
+        path = Uri.parse(path).toFilePath();
+      }
+      if (path.isEmpty || path.startsWith('content://')) {
+        throw const DownloadException('当前存储位置无法通过局域网发送');
+      }
+      final name = p.basename(path);
+      url = await server.start(
+        path: path,
+        fileName: name.isEmpty ? row.fileName : name,
+      );
+    } catch (error) {
+      if (context.mounted) showYunxSnackBar(context, '发送到电脑失败：$error');
+      return;
+    }
+    if (!context.mounted) {
+      await server.stop();
+      return;
+    }
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _SendToComputerDialog(url: url, fileName: task.fileName),
+    );
+    await server.stop();
+  }
+}
+
+enum _TaskAction { share, delete, sendToComputer }
+
+class _TaskActionButton extends StatelessWidget {
+  const _TaskActionButton({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+    this.color,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback? onTap;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final enabled = onTap != null;
+    final tint = enabled
+        ? (color ?? scheme.onSurface)
+        : scheme.onSurface.withValues(alpha: 0.38);
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 52,
+                height: 52,
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerHighest,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Icon(icon, size: 26, color: tint),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: tint,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SendToComputerDialog extends StatefulWidget {
+  const _SendToComputerDialog({required this.url, required this.fileName});
+
+  final String url;
+  final String fileName;
+
+  @override
+  State<_SendToComputerDialog> createState() => _SendToComputerDialogState();
+}
+
+class _SendToComputerDialogState extends State<_SendToComputerDialog> {
+  bool _copied = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return AlertDialog(
+      title: const Text('发送到电脑'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('让电脑和手机连接同一个 Wi-Fi，在电脑浏览器打开下面的地址下载：'),
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: SelectableText(
+                widget.url,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontFamily: 'monospace',
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '文件名：${widget.fileName}',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '首次使用请允许「本地网络」权限；关闭此窗口后链接失效。',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: widget.url));
+            if (mounted) setState(() => _copied = true);
+          },
+          child: Text(_copied ? '已复制' : '复制链接'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
+        ),
+      ],
+    );
   }
 }
 

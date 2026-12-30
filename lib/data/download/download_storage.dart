@@ -20,16 +20,21 @@ enum ApkInstallResult { opened, permissionRequired, notFound, failed }
 
 /// 下载文件落盘。
 ///
-/// Android 走 MediaStore / SAF；Windows / macOS / iOS 直接落到本地文件系统
-/// （桌面复制到用户选择的文件夹，iOS 保存到应用「文件」目录，不经过 MethodChannel，
-/// 避免在没有原生实现的平台上保存失败）。
+/// Android 走 MediaStore / SAF；Windows / macOS 直接落到本地文件系统
+/// （桌面端复制到用户选择的文件夹）；iOS 通过原生 `UIDocumentPicker` 选择
+/// 自定义下载目录，下载完成后可直接导出到「文件」App 的任意位置。
 class DownloadStorage {
-  const DownloadStorage({this.desktopOverride});
+  const DownloadStorage({this.desktopOverride, this.iosOverride});
 
   static const _channel = MethodChannel('yunx/download_storage');
 
   /// 测试可强制走桌面分支；为空时在 Windows / macOS / iOS 上启用。
   final bool? desktopOverride;
+
+  /// 测试可强制走 iOS 分支（普通单测运行在 Windows 上）。
+  final bool? iosOverride;
+
+  bool get usesIOS => iosOverride ?? Platform.isIOS;
 
   bool get usesLocalFiles =>
       desktopOverride ??
@@ -64,9 +69,20 @@ class DownloadStorage {
   }
 
   Future<SavedDirectory?> pickDirectory() async {
+    if (usesIOS) {
+      // iOS 通过 UIDocumentPicker 选择文件夹，原生侧保存 security-scoped bookmark。
+      final result = await _channel.invokeMapMethod<String, Object?>(
+        'pickDirectory',
+      );
+      if (result == null) return null;
+      final uri = result['uri'] as String? ?? '';
+      if (uri.isEmpty) return null;
+      return SavedDirectory(
+        uri: uri,
+        name: result['name'] as String? ?? 'Download',
+      );
+    }
     if (usesLocalFiles) {
-      // iOS 沙箱内统一保存到应用「文件」目录，不支持自定义下载目录。
-      if (Platform.isIOS) return null;
       final picked = await FilePicker.pickDirectory(dialogTitle: '选择下载目录');
       if (picked == null) return null;
       final path = picked.scheme == 'file'
@@ -112,9 +128,19 @@ class DownloadStorage {
     String path = '',
     String mimeType = '',
   }) async {
+    if (usesIOS) {
+      // iOS 弹出系统「存储到文件」选择器，把已下载文件导出到「文件」App。
+      final target = _localPath(uri.isNotEmpty ? uri : path);
+      if (target == null) {
+        throw const DownloadException('文件路径为空');
+      }
+      await _channel.invokeMethod<void>('openFile', {
+        'path': target,
+        'mimeType': mimeType,
+      });
+      return;
+    }
     if (usesLocalFiles) {
-      // iOS 没有可用的外部打开进程，静默跳过。
-      if (Platform.isIOS) return;
       final target = _localPath(uri.isNotEmpty ? uri : path);
       if (target != null) {
         await Process.start(Platform.isWindows ? 'explorer.exe' : 'xdg-open', [
@@ -126,6 +152,35 @@ class DownloadStorage {
     await _channel.invokeMethod<void>('openFile', {
       'uri': uri,
       'path': path,
+      'mimeType': mimeType,
+    });
+  }
+
+  /// 调起系统分享面板（iOS/Android），桌面端在文件管理器中定位文件。
+  Future<void> share({
+    String uri = '',
+    String path = '',
+    String mimeType = '',
+  }) async {
+    final target = _localPath(uri.isNotEmpty ? uri : path);
+    if (target == null) {
+      throw const DownloadException('文件路径为空');
+    }
+    if (usesIOS || Platform.isAndroid) {
+      await _channel.invokeMethod<void>('shareFile', {
+        'uri': uri,
+        'path': target,
+        'mimeType': mimeType,
+      });
+      return;
+    }
+    if (Platform.isWindows || Platform.isMacOS) {
+      await reveal(target);
+      return;
+    }
+    await _channel.invokeMethod<void>('shareFile', {
+      'uri': uri,
+      'path': target,
       'mimeType': mimeType,
     });
   }

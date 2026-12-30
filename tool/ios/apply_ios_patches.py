@@ -71,6 +71,7 @@ def patch_info_plist() -> None:
     info["ITSAppUsesNonExemptEncryption"] = False
     info["LSSupportsOpeningDocumentsInPlace"] = True
     info["NSAppTransportSecurity"] = {"NSAllowsArbitraryLoads": True}
+    info["NSLocalNetworkUsageDescription"] = "用于把已下载的文件通过局域网发送到同一 Wi-Fi 下的电脑浏览器。"
     info["NSPhotoLibraryAddUsageDescription"] = "用于把下载的图片和视频保存到系统相册。"
     info["UIFileSharingEnabled"] = True
 
