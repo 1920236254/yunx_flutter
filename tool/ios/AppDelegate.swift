@@ -114,7 +114,8 @@ final class YunxIOSBridge {
       let store = WKWebsiteDataStore.default().httpCookieStore
       store.getAllCookies { cookies in
         for cookie in cookies {
-          store.deleteCookie(cookie) {}
+          // Xcode 26 SDK 起 deleteCookie(_:completionHandler:) 更名为 delete(_:completionHandler:)。
+          store.delete(cookie) {}
         }
         DispatchQueue.main.async { result(nil) }
       }
