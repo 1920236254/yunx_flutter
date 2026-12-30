@@ -5,7 +5,7 @@
 **网盘分享链接解析与高速下载 —— Flutter 重写**
 
 ![Flutter](https://img.shields.io/badge/Flutter-3.50-02569B?logo=flutter)
-![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Windows-3DDC84)
+![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Windows%20%7C%20iOS-3DDC84)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-blue)
 
 </div>
@@ -41,6 +41,7 @@
 |---|---|
 | Android | 主要功能已迁移，持续对齐原版 |
 | Windows | 已适配桌面布局、WebView2 网页登录、文件保存目录与桌面设置 |
+| iOS | 实验性适配：iOS 工程、WKWebView 网页登录 Cookie 桥、相册保存图片；Gopeed 下载内核暂未接入 iOS（下载会提示内核启动失败），IPA 未签名，需自行签名安装 |
 
 ## 构建
 
@@ -62,6 +63,21 @@ apksigner sign --ks your-release.jks \
 ```
 
 GitHub Actions 的 Android 发布包只包含 `arm64-v8a`（约 40 MB，不打 universal 包），仓库配置 `KEYSTORE_BASE64`、`KEYSTORE_PASSWORD`、`KEY_ALIAS`、`KEY_PASSWORD` 四个 Secrets 后会自动用正式证书签名，产物名为 `yunx-release-signed.apk`；Secrets 未配置时才输出 `yunx-release-unsigned.apk`。签名证书与口令只保存在 GitHub Secrets，不要提交到仓库或写进日志。
+
+iOS 需要在 macOS 上构建。仓库不提交整个 `ios/` 目录（模板文件多、还含二进制图标），构建前先用官方模板生成，再打上云析的补丁并生成图标：
+
+```bash
+flutter create --platforms=ios --org com.yunx --project-name yunx .
+rm -f test/widget_test.dart yunx.iml
+python3 tool/ios/apply_ios_patches.py
+python3 -m pip install pillow
+python3 tool/ios/gen_app_icons.py
+flutter build ios --release --no-codesign
+```
+
+`tool/ios/apply_ios_patches.py` 会把 Bundle ID 改为 `com.yunx.flutter`、写入显示名「云析」与权限说明，并用 `tool/ios/AppDelegate.swift` 覆盖模板 AppDelegate（含 `yunx/system`、`yunx/webview_cookie`、`yunx/download_storage` 原生通道桥）。
+
+GitHub Actions 的 `iOS 未签名 IPA` job 会自动完成上述步骤，并把 `Payload/Runner.app` 打成 `build/ios/iphoneos/yunx-ios-unsigned.ipa`（勾选 release 时上传到 GitHub Release，产物名 `yunx-ios-unsigned.ipa`）。该 IPA 未签名，需用证书重签（Sideloadly、AltStore 等）后才能安装到真机。
 
 ## 本地开发
 
@@ -103,6 +119,7 @@ lib/
 android/                     Kotlin 原生桥、前台下载服务
 windows/                     Windows 桌面工程（Gopeed 运行库与桌面窗口）
 tool/                        图标生成脚本
+tool/ios/                    iOS 工程补丁脚本（AppDelegate 原生桥、Info.plist/pbxproj 补丁、图标生成）
 assets/                      平台图标与应用图标
 test/                        单元与 Widget 测试
 ```
