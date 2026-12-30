@@ -30,9 +30,9 @@ PBXPROJ = IOS / "Runner.xcodeproj" / "project.pbxproj"
 INFO_PLIST = IOS / "Runner" / "Info.plist"
 APP_DELEGATE = IOS / "Runner" / "AppDelegate.swift"
 XCCONFIGS = (IOS / "Flutter" / "Debug.xcconfig", IOS / "Flutter" / "Release.xcconfig")
-GOPEED_XCCONFIG_MARK = "# --- Gopeed iOS 内核（yunx_gopeed_build 同款 gomobile bind 产物）---"
+GOPEED_XCCONFIG_MARK = "// Gopeed iOS static kernel"
 GOPEED_XCCONFIG_BLOCK = """
-# --- Gopeed iOS 内核（yunx_gopeed_build 同款 gomobile bind 产物）---
+// Gopeed iOS static kernel (gomobile bind, downloaded to ios/Frameworks by CI)
 FRAMEWORK_SEARCH_PATHS = $(inherited) "$(SRCROOT)/Frameworks/Gopeed.xcframework/ios-arm64"
 OTHER_LDFLAGS = $(inherited) -framework Gopeed -lresolv
 """
