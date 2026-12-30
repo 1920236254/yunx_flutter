@@ -1,0 +1,76 @@
+name: gopeed-ios-framework
+
+on:
+  push:
+    paths:
+      - '.github/gopeed_ios_kick.txt'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: 构建 Gopeed iOS xcframework
+    runs-on: macos-15
+    steps:
+      - name: Checkout Gopeed
+        uses: actions/checkout@v4
+        with:
+          repository: GopeedLab/gopeed
+          ref: main
+          path: gopeed
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'gopeed/go.mod'
+          cache-dependency-path: 'gopeed/go.sum'
+
+      - name: Install gomobile
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: Init gomobile
+        working-directory: gopeed
+        run: gomobile init
+
+      - name: Add x/mobile
+        working-directory: gopeed
+        run: go get golang.org/x/mobile/bind
+
+      - name: Build iOS xcframework
+        working-directory: gopeed
+        run: |
+          set -euo pipefail
+          gomobile bind \
+            -tags nosqlite \
+            -ldflags="-w -s -checklinkname=0" \
+            -o "$RUNNER_TEMP/Gopeed.xcframework" \
+            -target=ios \
+            github.com/GopeedLab/gopeed/bind/mobile
+
+      - name: Inspect framework
+        run: |
+          set -euo pipefail
+          find "$RUNNER_TEMP/Gopeed.xcframework" -maxdepth 4 | sort | head -60
+          echo "===== Gopeed.h ====="
+          cat "$RUNNER_TEMP/Gopeed.xcframework/ios-arm64/Gopeed.framework/Headers/Gopeed.h" | head -100
+          echo "===== module.modulemap ====="
+          cat "$RUNNER_TEMP/Gopeed.xcframework/ios-arm64/Gopeed.framework/Modules/module.modulemap"
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          ditto -c -k --keepParent Gopeed.xcframework Gopeed.xcframework.zip
+          shasum -a 256 Gopeed.xcframework.zip
+          ls -lh Gopeed.xcframework.zip
+
+      - name: Publish framework release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete gopeed-ios-framework --yes --cleanup-tag || true
+          gh release create gopeed-ios-framework "$RUNNER_TEMP/Gopeed.xcframework.zip" --prerelease --title "Gopeed iOS xcframework" --notes "Gopeed gomobile bind (tags nosqlite) iOS arm64 static xcframework for 云析"

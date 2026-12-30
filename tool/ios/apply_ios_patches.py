@@ -7,11 +7,13 @@
     flutter create --platforms=ios --org com.yunx --project-name yunx .
     python3 tool/ios/apply_ios_patches.py
 
-本脚本做三件事：
+本脚本做四件事：
 1. `Runner.xcodeproj` 的 Bundle ID 从 `com.yunx.yunx` 改为 `com.yunx.flutter`（与 Android 一致）；
 2. `Info.plist` 写入显示名「云析」、URL Scheme、ATS、相册/文件共享等权限说明；
 3. 用 `tool/ios/AppDelegate.swift` 覆盖模板的 AppDelegate（含 `yunx/system`、`yunx/webview_cookie`、
-   `yunx/download_storage` 的原生通道桥）。
+   `yunx/download_storage`、`yunx/gopeed` 的原生通道桥）；
+4. 在 Debug/Release.xcconfig 里追加 Gopeed 静态内核的 framework 搜索路径与链接参数
+   （框架由 CI 下载到 `ios/Frameworks/Gopeed.xcframework`，gomobile bind 的 ios-arm64 切片）。
 """
 
 from __future__ import annotations
@@ -27,6 +29,13 @@ IOS = ROOT / "ios"
 PBXPROJ = IOS / "Runner.xcodeproj" / "project.pbxproj"
 INFO_PLIST = IOS / "Runner" / "Info.plist"
 APP_DELEGATE = IOS / "Runner" / "AppDelegate.swift"
+XCCONFIGS = (IOS / "Flutter" / "Debug.xcconfig", IOS / "Flutter" / "Release.xcconfig")
+GOPEED_XCCONFIG_MARK = "# --- Gopeed iOS 内核（yunx_gopeed_build 同款 gomobile bind 产物）---"
+GOPEED_XCCONFIG_BLOCK = """
+# --- Gopeed iOS 内核（yunx_gopeed_build 同款 gomobile bind 产物）---
+FRAMEWORK_SEARCH_PATHS = $(inherited) "$(SRCROOT)/Frameworks/Gopeed.xcframework/ios-arm64"
+OTHER_LDFLAGS = $(inherited) -framework Gopeed -lresolv
+"""
 
 OLD_BUNDLE_ID = "com.yunx.yunx"
 NEW_BUNDLE_ID = "com.yunx.flutter"
@@ -76,12 +85,25 @@ def patch_app_delegate() -> None:
     print("AppDelegate.swift: 已替换为带原生通道桥的版本")
 
 
+def patch_xcconfig_for_gopeed() -> None:
+    for path in XCCONFIGS:
+        text = path.read_text(encoding="utf-8")
+        if GOPEED_XCCONFIG_MARK in text:
+            print(f"{path.name}: Gopeed 链接参数已存在")
+            continue
+        if not text.endswith("\n"):
+            text += "\n"
+        path.write_text(text + GOPEED_XCCONFIG_BLOCK, encoding="utf-8")
+        print(f"{path.name}: 已追加 Gopeed framework 搜索路径与链接参数")
+
+
 def main() -> None:
     if not PBXPROJ.exists():
         sys.exit("未找到 ios/Runner.xcodeproj，请先执行 flutter create --platforms=ios --org com.yunx --project-name yunx .")
     patch_pbxproj()
     patch_info_plist()
     patch_app_delegate()
+    patch_xcconfig_for_gopeed()
     print("iOS 工程补丁完成")
 
 

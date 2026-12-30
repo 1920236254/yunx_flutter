@@ -28,8 +28,9 @@ import WebKit
 /// - `yunx/system`：openUrl / systemAccentColor / setAppIconVariant
 /// - `yunx/webview_cookie`：getCookie / clearCookies（webview_flutter 不暴露 WKWebView Cookie）
 /// - `yunx/download_storage`：saveImage（保存图片到系统相册）
+/// - `yunx/gopeed`：start / stop（调用 Gopeed.xcframework 里的 Go 内核）
 ///
-/// 其余通道（gopeed、download_service、permissions、legacy_crypto、auth_backup 等）
+/// 其余通道（download_service、permissions、legacy_crypto、auth_backup 等）
 /// Dart 侧已有降级处理，这里不注册。
 final class YunxIOSBridge {
   private static var shared: YunxIOSBridge?
@@ -37,6 +38,7 @@ final class YunxIOSBridge {
   private let systemChannel: FlutterMethodChannel
   private let cookieChannel: FlutterMethodChannel
   private let storageChannel: FlutterMethodChannel
+  private let gopeedChannel: FlutterMethodChannel
 
   static func register(with registrar: FlutterPluginRegistrar) {
     let bridge = YunxIOSBridge(messenger: registrar.messenger())
@@ -47,6 +49,7 @@ final class YunxIOSBridge {
     systemChannel = FlutterMethodChannel(name: "yunx/system", binaryMessenger: messenger)
     cookieChannel = FlutterMethodChannel(name: "yunx/webview_cookie", binaryMessenger: messenger)
     storageChannel = FlutterMethodChannel(name: "yunx/download_storage", binaryMessenger: messenger)
+    gopeedChannel = FlutterMethodChannel(name: "yunx/gopeed", binaryMessenger: messenger)
 
     systemChannel.setMethodCallHandler { [weak self] call, result in
       self?.handleSystem(call, result: result)
@@ -56,6 +59,44 @@ final class YunxIOSBridge {
     }
     storageChannel.setMethodCallHandler { [weak self] call, result in
       self?.handleStorage(call, result: result)
+    }
+    gopeedChannel.setMethodCallHandler { [weak self] call, result in
+      self?.handleGopeed(call, result: result)
+    }
+  }
+
+  // MARK: - yunx/gopeed
+
+  private func handleGopeed(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "start":
+      guard let args = call.arguments as? [String: Any],
+        let config = args["config"] as? String
+      else {
+        result(FlutterError(code: "bad_args", message: "config required", details: nil))
+        return
+      }
+      // Go 内核启动会做本地监听与数据目录初始化，放到后台队列，避免卡住主线程。
+      DispatchQueue.global(qos: .userInitiated).async {
+        var port = 0
+        var error: NSError?
+        let ok = yunxGopeedStart(config as NSString, &port, &error)
+        let message = error?.localizedDescription ?? "Gopeed 内核启动失败"
+        DispatchQueue.main.async {
+          if ok && port > 0 {
+            result(port)
+          } else {
+            result(FlutterError(code: "gopeed_start", message: message, details: nil))
+          }
+        }
+      }
+    case "stop":
+      DispatchQueue.global(qos: .userInitiated).async {
+        yunxGopeedStop()
+        DispatchQueue.main.async { result(nil) }
+      }
+    default:
+      result(FlutterMethodNotImplemented)
     }
   }
 
@@ -178,3 +219,17 @@ final class YunxIOSBridge {
     }
   }
 }
+
+// Gopeed 内核（gomobile bind 产出的静态框架 Gopeed.xcframework）导出的 C 符号：
+//   BOOL LibgopeedStart(NSString *config, long *port, NSError **error);
+//   void LibgopeedStop(void);
+// 这里按 C ABI 直接声明（@_silgen_name），无需桥接头或 Swift 模块导入。
+@_silgen_name("LibgopeedStart")
+private func yunxGopeedStart(
+  _ config: NSString?,
+  _ port: UnsafeMutablePointer<Int>?,
+  _ error: UnsafeMutablePointer<NSError?>?
+) -> Bool
+
+@_silgen_name("LibgopeedStop")
+private func yunxGopeedStop()

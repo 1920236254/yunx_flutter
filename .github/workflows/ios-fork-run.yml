@@ -2,6 +2,8 @@ name: ios-fork-run
 
 on:
   push:
+    paths:
+      - '.github/ios_app_kick.txt'
 
 permissions:
   contents: write
@@ -10,55 +12,8 @@ env:
   FLUTTER_VERSION: '3.50.0'
 
 jobs:
-  patch:
-    name: 应用迅雷修复并提交
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: flutter
-
-      - name: 应用迅雷游客验证码盾修复
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-
-          p = Path('lib/data/network/xunlei_api.dart')
-          s = p.read_text(encoding='utf-8')
-
-          old_hdr = "              'X-Client-Version': '8.31.0.9726',\n              'Content-Type': 'application/json',"
-          new_hdr = "              'X-Client-Version': '8.31.0.9726',\n              // 验证码盾令牌按 client_id 绑定：缺少该头时带 token 重试仍会被判\n              // captcha_invalid（client_id not match）。\n              'X-Client-Id': appClientId,\n              'Content-Type': 'application/json',"
-          if "'X-Client-Id': appClientId" not in s:
-              assert s.count(old_hdr) == 1, s.count(old_hdr)
-              s = s.replace(old_hdr, new_hdr)
-
-          old_flag = "      allowCaptchaRefresh: accessToken.isNotEmpty,"
-          if old_flag in s:
-              s = s.replace(old_flag, "      allowCaptchaRefresh: true,")
-
-          p.write_text(s, encoding='utf-8')
-          print('patched:', "'X-Client-Id': appClientId" in s, 'remaining_old_flag:', old_flag in s)
-          PY
-          git diff --stat
-          grep -n "X-Client-Id" lib/data/network/xunlei_api.dart | head -10
-          grep -n "allowCaptchaRefresh" lib/data/network/xunlei_api.dart | head -10
-
-      - name: 提交修复到 fork
-        run: |
-          set -euo pipefail
-          if git diff --quiet; then
-            echo "源码已是修复后的版本，无需提交"
-            exit 0
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add lib/data/network/xunlei_api.dart
-          git commit -m "fix(xunlei): 游客分享请求带 X-Client-Id 并允许验证码盾重签"
-          git push origin HEAD:flutter
-
   ios:
     name: iOS 未签名 IPA
-    needs: patch
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
@@ -93,6 +48,22 @@ jobs:
           rm -f test/widget_test.dart yunx.iml flutter_*.log
           python3 tool/ios/apply_ios_patches.py
 
+      - name: 下载 Gopeed iOS 内核
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          FW_DIR="$RUNNER_TEMP/gopeed-fw"
+          rm -rf "$FW_DIR" && mkdir -p "$FW_DIR"
+          gh release download gopeed-ios-framework --pattern "Gopeed.xcframework.zip" --dir "$FW_DIR" --clobber
+          ditto -x -k "$FW_DIR/Gopeed.xcframework.zip" "$FW_DIR"
+          mkdir -p ios/Frameworks
+          rm -rf ios/Frameworks/Gopeed.xcframework
+          cp -R "$FW_DIR/Gopeed.xcframework" ios/Frameworks/Gopeed.xcframework
+          ls -la ios/Frameworks/Gopeed.xcframework
+          ls -la ios/Frameworks/Gopeed.xcframework/ios-arm64/Gopeed.framework | head -20
+
       - name: 生成 iOS 应用图标
         run: |
           set -euo pipefail
@@ -116,7 +87,7 @@ jobs:
           ls -lh yunx-ios-unsigned.ipa
           TAG="ios-${{ matrix.label }}-$(date -u +%Y%m%d-%H%M%S)"
           echo "release tag: $TAG"
-          gh release create "$TAG" yunx-ios-unsigned.ipa --prerelease --title "$TAG" --notes "云析 iOS 未签名 IPA（含迅雷游客验证码盾修复）"
+          gh release create "$TAG" yunx-ios-unsigned.ipa --prerelease --title "$TAG" --notes "云析 iOS 未签名 IPA（含迅雷游客验证码盾修复 + Gopeed 下载内核）"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
