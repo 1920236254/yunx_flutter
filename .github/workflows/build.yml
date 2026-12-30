@@ -1,11 +1,11 @@
 name: build
 
 # 手动触发：Actions 页面点 Run workflow。
-# 勾选 release 时，构建完成后把 APK 和 Windows 包发布到同一个 GitHub Release。
+# 勾选 release 时，构建完成后把 APK、Windows 包和 iOS 未签名 IPA 发布到同一个 GitHub Release。
 #
 # 不使用 actions/upload-artifact：当前账号的 Artifact 存储配额已满，
 # 上传会直接失败。Release 模式下由 prepare 先建草稿 Release，
-# Android / Windows 构建完成后用 gh 直接往这个 Release 上传文件。
+# Android / Windows / iOS 构建完成后用 gh 直接往这个 Release 上传文件。
 on:
   workflow_dispatch:
     inputs:
@@ -254,9 +254,66 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: gh release upload $env:TAG yunx-windows-x64.zip --clobber
 
+  # iOS 未签名 IPA：产物不能直接装到真机，需要自行用证书重签（如 Sideloadly / AltStore / TrollStore 等）。
+  # 项目里没有任何代码签名证书，所以这里固定 --no-codesign，IPA 只包含 Payload/Runner.app。
+  ios:
+    name: iOS 未签名 IPA
+    needs: [quality, prepare]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: 依赖解析
+        run: flutter pub get
+
+      # 仓库不提交整个 ios/ 目录：先按官方模板生成，再打上云析的 Bundle ID / Info.plist / AppDelegate 补丁。
+      - name: 生成 iOS 工程并打补丁
+        run: |
+          set -euo pipefail
+          flutter create --platforms=ios --org com.yunx --project-name yunx .
+          rm -f test/widget_test.dart yunx.iml flutter_*.log
+          python3 tool/ios/apply_ios_patches.py
+
+      # 仓库里不提交二进制图标，用构建脚本从 assets/icon/app_icon.png 重新生成。
+      - name: 生成 iOS 应用图标
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/iconvenv"
+          "$RUNNER_TEMP/iconvenv/bin/pip" install --quiet pillow
+          "$RUNNER_TEMP/iconvenv/bin/python" tool/ios/gen_app_icons.py
+
+      - name: 构建 iOS release（未签名）
+        run: flutter build ios --release --no-codesign
+
+      - name: 打包未签名 IPA
+        run: |
+          set -euo pipefail
+          APP=build/ios/iphoneos/Runner.app
+          test -d "$APP" || { echo "::error::未找到 $APP"; ls -la build/ios 2>/dev/null || true; exit 1; }
+          rm -rf Payload yunx-ios-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry yunx-ios-unsigned.ipa Payload
+          rm -rf Payload
+          ls -lh yunx-ios-unsigned.ipa
+
+      - name: 上传 iOS 包到 Release
+        if: inputs.release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: gh release upload "$TAG" yunx-ios-unsigned.ipa --clobber
+
   release:
     name: 发布 Release
-    needs: [prepare, android, windows]
+    needs: [prepare, android, windows, ios]
     if: inputs.release
     runs-on: ubuntu-latest
     steps:

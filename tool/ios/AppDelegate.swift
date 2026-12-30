@@ -1,0 +1,179 @@
+import Flutter
+import Photos
+import UIKit
+import WebKit
+
+@main
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+  override func application(
+    _ application: UIApplication,
+    didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+  ) -> Bool {
+    return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+    // iOS 原生通道桥：补齐 Android 原生通道里 iOS 用得到的部分（打开链接、相册保存、WebView Cookie）。
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "YunxIOSBridge") {
+      YunxIOSBridge.register(with: registrar)
+    }
+  }
+}
+
+/// iOS 原生通道桥。
+///
+/// Android 侧这些能力写在 MainActivity / 原生插件里；iOS 工程里没有对应的原生模块，
+/// 这里用纯 Flutter 通道补齐运行必需的部分：
+/// - `yunx/system`：openUrl / systemAccentColor / setAppIconVariant
+/// - `yunx/webview_cookie`：getCookie / clearCookies（webview_flutter 不暴露 WKWebView Cookie）
+/// - `yunx/download_storage`：saveImage（保存图片到系统相册）
+///
+/// 其余通道（gopeed、download_service、permissions、legacy_crypto、auth_backup 等）
+/// Dart 侧已有降级处理，这里不注册。
+final class YunxIOSBridge {
+  private static var shared: YunxIOSBridge?
+
+  private let systemChannel: FlutterMethodChannel
+  private let cookieChannel: FlutterMethodChannel
+  private let storageChannel: FlutterMethodChannel
+
+  static func register(with registrar: FlutterPluginRegistrar) {
+    let bridge = YunxIOSBridge(messenger: registrar.messenger())
+    shared = bridge
+  }
+
+  private init(messenger: FlutterBinaryMessenger) {
+    systemChannel = FlutterMethodChannel(name: "yunx/system", binaryMessenger: messenger)
+    cookieChannel = FlutterMethodChannel(name: "yunx/webview_cookie", binaryMessenger: messenger)
+    storageChannel = FlutterMethodChannel(name: "yunx/download_storage", binaryMessenger: messenger)
+
+    systemChannel.setMethodCallHandler { [weak self] call, result in
+      self?.handleSystem(call, result: result)
+    }
+    cookieChannel.setMethodCallHandler { [weak self] call, result in
+      self?.handleCookie(call, result: result)
+    }
+    storageChannel.setMethodCallHandler { [weak self] call, result in
+      self?.handleStorage(call, result: result)
+    }
+  }
+
+  // MARK: - yunx/system
+
+  private func handleSystem(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "openUrl":
+      guard let args = call.arguments as? [String: Any],
+        let raw = args["url"] as? String,
+        let url = URL(string: raw)
+      else {
+        result(false)
+        return
+      }
+      DispatchQueue.main.async {
+        UIApplication.shared.open(url, options: [:]) { ok in result(ok) }
+      }
+    case "systemAccentColor":
+      // iOS 没有系统强调色取色接口，返回 0 让 Dart 侧回退到默认种子色。
+      result(0)
+    case "setAppIconVariant":
+      // iOS 不支持切换应用图标，静默成功（设置项本身仍会保存）。
+      result(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  // MARK: - yunx/webview_cookie
+
+  private func handleCookie(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "getCookie":
+      guard let args = call.arguments as? [String: Any],
+        let raw = args["url"] as? String,
+        let url = URL(string: raw)
+      else {
+        result("")
+        return
+      }
+      WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+        let now = Date()
+        let matched = cookies.filter { cookie in
+          if let expires = cookie.expiresDate, expires <= now { return false }
+          if cookie.isSecure && url.scheme?.lowercased() != "https" { return false }
+          if !Self.domainMatches(cookie.domain, host: url.host) { return false }
+          let path = cookie.path.isEmpty ? "/" : cookie.path
+          if !url.path.hasPrefix(path) { return false }
+          return true
+        }
+        let header = matched.map { "\($0.name)=\($0.value)" }.joined(separator: "; ")
+        DispatchQueue.main.async { result(header) }
+      }
+    case "clearCookies":
+      let store = WKWebsiteDataStore.default().httpCookieStore
+      store.getAllCookies { cookies in
+        for cookie in cookies {
+          store.deleteCookie(cookie) {}
+        }
+        DispatchQueue.main.async { result(nil) }
+      }
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  private static func domainMatches(_ rawDomain: String, host: String?) -> Bool {
+    guard let host = host?.lowercased(), !host.isEmpty else { return false }
+    var domain = rawDomain.lowercased()
+    if domain.hasPrefix(".") { domain.removeFirst() }
+    if domain.isEmpty { return false }
+    return host == domain || host.hasSuffix("." + domain)
+  }
+
+  // MARK: - yunx/download_storage (saveImage)
+
+  private func handleStorage(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    guard call.method == "saveImage" else {
+      result(FlutterMethodNotImplemented)
+      return
+    }
+    guard let args = call.arguments as? [String: Any],
+      let typed = args["bytes"] as? FlutterStandardTypedData
+    else {
+      result(FlutterError(code: "bad_args", message: "图片内容为空", details: nil))
+      return
+    }
+    let rawName = (args["fileName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let fileName =
+      rawName.isEmpty ? "yunx_\(Int(Date().timeIntervalSince1970)).jpg" : rawName
+    let data = typed.data
+
+    PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+      guard status == .authorized || status == .limited else {
+        DispatchQueue.main.async {
+          result(FlutterError(code: "permission_required", message: "没有相册写入权限", details: nil))
+        }
+        return
+      }
+      PHPhotoLibrary.shared().performChanges(
+        {
+          let request = PHAssetCreationRequest.forAsset()
+          let options = PHAssetResourceCreationOptions()
+          options.originalFilename = fileName
+          request.addResource(with: .photo, data: data, options: options)
+        },
+        completionHandler: { success, error in
+          DispatchQueue.main.async {
+            if success {
+              result(["fileName": fileName, "uri": "photos://\(fileName)"])
+            } else {
+              let message = error?.localizedDescription ?? "保存到相册失败"
+              result(FlutterError(code: "save_failed", message: message, details: nil))
+            }
+          }
+        }
+      )
+    }
+  }
+}
