@@ -1,6 +1,9 @@
 name: ios-fork-run
 
 # 仅用于 fork 上即时触发 iOS 构建（不合并到上游，产出 IPA 后删除本文件）。
+# 背景：2026-11 起 GitHub 托管的 macOS runner 容量紧张，单个 job 可能排队 15 分钟后
+# 被 “not acquired by Runner” 取消。这里用矩阵同时向 Intel / arm64 多个镜像池排队，
+# 任一拿到机器即完成构建并发布 Release。
 on:
   push:
     branches: [flutter]
@@ -13,9 +16,13 @@ env:
 
 jobs:
   ios:
-    name: iOS 未签名 IPA
-    # macos-latest 现为 arm64，公共仓库排队极慢易 15 分钟超时取消；改用 Intel 镜像。
-    runs-on: macos-15-intel
+    name: iOS 未签名 IPA (${{ matrix.label }})
+    runs-on: ${{ matrix.label }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        label: [macos-26-intel, macos-15-intel, macos-26, macos-15]
     steps:
       - uses: actions/checkout@v4
 
@@ -59,7 +66,7 @@ jobs:
           zip -qry yunx-ios-unsigned.ipa Payload
           rm -rf Payload
           ls -lh yunx-ios-unsigned.ipa
-          TAG="ios-$(date -u +%Y%m%d-%H%M%S)"
+          TAG="ios-${{ matrix.label }}-$(date -u +%Y%m%d-%H%M%S)"
           gh release create "$TAG" yunx-ios-unsigned.ipa \
             --prerelease \
             --title "iOS 未签名 IPA $TAG" \
