@@ -56,7 +56,16 @@ jobs:
           set -euo pipefail
           FW_DIR="$RUNNER_TEMP/gopeed-fw"
           rm -rf "$FW_DIR" && mkdir -p "$FW_DIR"
-          gh release download gopeed-ios-framework --pattern "Gopeed.xcframework.zip" --dir "$FW_DIR" --clobber
+          TAG=""
+          for L in macos-26-intel macos-15-intel macos-26 macos-15; do
+            if gh release view "gopeed-ios-framework-$L" >/dev/null 2>&1; then
+              TAG="gopeed-ios-framework-$L"
+              break
+            fi
+          done
+          test -n "$TAG" || { echo "::error::未找到任何 Gopeed iOS 内核 Release"; exit 1; }
+          echo "使用 Gopeed 内核: $TAG"
+          gh release download "$TAG" --pattern "Gopeed.xcframework.zip" --dir "$FW_DIR" --clobber
           ditto -x -k "$FW_DIR/Gopeed.xcframework.zip" "$FW_DIR"
           mkdir -p ios/Frameworks
           rm -rf ios/Frameworks/Gopeed.xcframework

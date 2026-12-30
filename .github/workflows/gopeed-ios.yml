@@ -10,8 +10,20 @@ permissions:
 
 jobs:
   build:
-    name: 构建 Gopeed iOS xcframework
-    runs-on: macos-15
+    name: 构建 Gopeed iOS xcframework (${{ matrix.label }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26-intel
+            label: macos-26-intel
+          - runner: macos-15-intel
+            label: macos-15-intel
+          - runner: macos-26
+            label: macos-26
+          - runner: macos-15
+            label: macos-15
     steps:
       - name: Checkout Gopeed
         uses: actions/checkout@v4
@@ -72,5 +84,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release delete gopeed-ios-framework --yes --cleanup-tag || true
-          gh release create gopeed-ios-framework "$RUNNER_TEMP/Gopeed.xcframework.zip" --prerelease --title "Gopeed iOS xcframework" --notes "Gopeed gomobile bind (tags nosqlite) iOS arm64 static xcframework for 云析"
+          TAG="gopeed-ios-framework-${{ matrix.label }}"
+          gh release delete "$TAG" --yes --cleanup-tag || true
+          gh release create "$TAG" "$RUNNER_TEMP/Gopeed.xcframework.zip" --prerelease --title "Gopeed iOS xcframework (${{ matrix.label }})" --notes "Gopeed gomobile bind (tags nosqlite) iOS arm64 static xcframework for 云析"
