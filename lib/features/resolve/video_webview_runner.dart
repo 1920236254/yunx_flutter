@@ -129,10 +129,10 @@ class FlutterVideoWebViewRunner implements VideoWebViewRunner {
   }
 }
 
-/// 测试与静态检查用：当前运行环境是否能创建 Android WebView。
+/// 测试与静态检查用：当前运行环境是否能创建隐藏 WebView（Android WebView / iOS WKWebView）。
 bool get videoWebViewAvailable {
   try {
-    return Platform.isAndroid;
+    return Platform.isAndroid || Platform.isIOS;
   } catch (_) {
     return false;
   }

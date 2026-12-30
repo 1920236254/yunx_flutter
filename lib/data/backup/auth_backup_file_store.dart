@@ -66,7 +66,7 @@ class AndroidAuthBackupFileStore implements AuthBackupFileStore {
   }
 }
 
-/// Windows / macOS：使用系统保存/打开对话框。
+/// Windows / macOS / iOS：使用系统保存/打开对话框。
 class DesktopAuthBackupFileStore implements AuthBackupFileStore {
   const DesktopAuthBackupFileStore();
 
@@ -111,9 +111,11 @@ class DesktopAuthBackupFileStore implements AuthBackupFileStore {
   }
 }
 
-/// 默认文件存储：Android 走原生通道，桌面走 file_picker。
+/// 默认文件存储：Android 走原生通道，桌面与 iOS 走 file_picker。
 AuthBackupFileStore defaultAuthBackupFileStore({MethodChannel? channel}) {
-  if (AppPlatform.isDesktop) return const DesktopAuthBackupFileStore();
+  if (AppPlatform.isDesktop || AppPlatform.isIOS) {
+    return const DesktopAuthBackupFileStore();
+  }
   return AndroidAuthBackupFileStore(
     channel: channel ?? const MethodChannel('yunx/auth_backup'),
   );

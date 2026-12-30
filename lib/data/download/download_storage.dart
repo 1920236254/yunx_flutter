@@ -20,18 +20,20 @@ enum ApkInstallResult { opened, permissionRequired, notFound, failed }
 
 /// 下载文件落盘。
 ///
-/// Android 走 MediaStore / SAF；Windows 直接复制到用户选择的文件夹。桌面分支不
-/// 经过 MethodChannel，避免在没有原生实现的平台上保存失败。
+/// Android 走 MediaStore / SAF；Windows / macOS / iOS 直接落到本地文件系统
+/// （桌面复制到用户选择的文件夹，iOS 保存到应用「文件」目录，不经过 MethodChannel，
+/// 避免在没有原生实现的平台上保存失败）。
 class DownloadStorage {
   const DownloadStorage({this.desktopOverride});
 
   static const _channel = MethodChannel('yunx/download_storage');
 
-  /// 测试可强制走桌面分支；为空时只在 Windows 上启用。
+  /// 测试可强制走桌面分支；为空时在 Windows / macOS / iOS 上启用。
   final bool? desktopOverride;
 
   bool get usesLocalFiles =>
-      desktopOverride ?? (Platform.isWindows || Platform.isMacOS);
+      desktopOverride ??
+      (Platform.isWindows || Platform.isMacOS || Platform.isIOS);
 
   Future<SavedDownload> save({
     required String path,
@@ -63,6 +65,8 @@ class DownloadStorage {
 
   Future<SavedDirectory?> pickDirectory() async {
     if (usesLocalFiles) {
+      // iOS 沙箱内统一保存到应用「文件」目录，不支持自定义下载目录。
+      if (Platform.isIOS) return null;
       final picked = await FilePicker.pickDirectory(dialogTitle: '选择下载目录');
       if (picked == null) return null;
       final path = picked.scheme == 'file'
@@ -109,6 +113,8 @@ class DownloadStorage {
     String mimeType = '',
   }) async {
     if (usesLocalFiles) {
+      // iOS 没有可用的外部打开进程，静默跳过。
+      if (Platform.isIOS) return;
       final target = _localPath(uri.isNotEmpty ? uri : path);
       if (target != null) {
         await Process.start(Platform.isWindows ? 'explorer.exe' : 'xdg-open', [
@@ -227,6 +233,13 @@ class DownloadStorage {
     }
     if (trimmed.isNotEmpty && !trimmed.startsWith('content://')) {
       final directory = Directory(trimmed);
+      await directory.create(recursive: true);
+      return directory;
+    }
+    // iOS 使用应用文档目录（Info.plist 开启 UIFileSharingEnabled 后可在「文件」App 看到）。
+    if (Platform.isIOS) {
+      final documents = await getApplicationDocumentsDirectory();
+      final directory = Directory(p.join(documents.path, 'Downloads'));
       await directory.create(recursive: true);
       return directory;
     }
