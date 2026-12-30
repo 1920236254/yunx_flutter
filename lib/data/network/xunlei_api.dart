@@ -602,7 +602,7 @@ class XunleiApi {
       deviceId: deviceId,
       captchaToken: captchaToken,
       userId: userId,
-      allowCaptchaRefresh: accessToken.isNotEmpty,
+      allowCaptchaRefresh: true,
     );
     switch (_str(data['share_status'])) {
       case 'PASS_CODE_EMPTY':
@@ -648,7 +648,7 @@ class XunleiApi {
       deviceId: deviceId,
       captchaToken: captchaToken,
       userId: userId,
-      allowCaptchaRefresh: accessToken.isNotEmpty,
+      allowCaptchaRefresh: true,
     );
     return (_parseFiles(data['files']), _str(data['next_page_token']));
   }
