@@ -40,7 +40,8 @@ class DownloadThreadsPage extends StatelessWidget {
                 _ThreadRow(
                   icon: Icons.tune,
                   title: '通用',
-                  subtitle: '未单独设置的平台使用这个线程数',
+                  subtitle:
+                      '未列出的平台使用这个线程数（推荐 ${AppSettings.defaultDownloadThreads} 线程）',
                   value: settings.downloadThreads,
                   onTap: () => _chooseThreads(context, settings, null),
                 ),
@@ -55,9 +56,9 @@ class DownloadThreadsPage extends StatelessWidget {
                     _ThreadRow(
                       logo: platformLogo(platform.name),
                       title: platform.displayName,
-                      subtitle: platform == SharePlatform.xunlei
-                          ? '建议保持 8 线程，过高可能被 CDN 拒绝 Range'
-                          : '该平台下载使用的线程数',
+                      subtitle:
+                          AppSettings.downloadThreadNotes[platform.name] ??
+                          '推荐 ${AppSettings.recommendedDownloadThreadsFor(platform.name)} 线程',
                       value: settings.downloadThreadsFor(platform.name),
                       onTap: () =>
                           _chooseThreads(context, settings, platform.name),
@@ -66,15 +67,35 @@ class DownloadThreadsPage extends StatelessWidget {
             ),
             const SizedBox(height: 20),
             Text(
-              '线程数越高不一定越快：部分网盘会限制单连接速度，8～16 线程通常更稳定。',
+              '线程数不是越高越快：夸克、UC、百度单连接限速，16 线程合适；迅雷、115、光鸭和蓝奏并发过高会被 CDN 拒绝 Range 或触发风控。',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                 color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => _restoreRecommended(context, settings),
+                icon: const Icon(Icons.restart_alt),
+                label: const Text('恢复推荐线程'),
               ),
             ),
           ],
         ),
       ),
     );
+  }
+
+  Future<void> _restoreRecommended(
+    BuildContext context,
+    AppSettings settings,
+  ) async {
+    await settings.restoreRecommendedDownloadThreads();
+    if (context.mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('已恢复推荐线程')));
+    }
   }
 
   Future<void> _chooseThreads(
@@ -85,6 +106,7 @@ class DownloadThreadsPage extends StatelessWidget {
     final current = platform == null
         ? settings.downloadThreads
         : settings.downloadThreadsFor(platform);
+    final recommended = AppSettings.recommendedDownloadThreadsFor(platform);
     final selected = await showModalBottomSheet<int>(
       context: context,
       showDragHandle: true,
@@ -114,12 +136,25 @@ class DownloadThreadsPage extends StatelessWidget {
                           horizontal: 24,
                         ),
                         title: Text('$value 线程'),
-                        trailing: value == current
-                            ? Icon(
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (value == recommended) ...[
+                              Text(
+                                '推荐',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: theme.colorScheme.primary,
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                            if (value == current)
+                              Icon(
                                 Icons.check,
                                 color: theme.colorScheme.primary,
-                              )
-                            : null,
+                              ),
+                          ],
+                        ),
                         onTap: () => Navigator.of(context).pop(value),
                       ),
                   ],
