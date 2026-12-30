@@ -1,0 +1,122 @@
+name: ios-fork-run
+
+on:
+  push:
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: '3.50.0'
+
+jobs:
+  patch:
+    name: 应用迅雷修复并提交
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: flutter
+
+      - name: 应用迅雷游客验证码盾修复
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path('lib/data/network/xunlei_api.dart')
+          s = p.read_text(encoding='utf-8')
+
+          old_hdr = "              'X-Client-Version': '8.31.0.9726',\n              'Content-Type': 'application/json',"
+          new_hdr = "              'X-Client-Version': '8.31.0.9726',\n              // 验证码盾令牌按 client_id 绑定：缺少该头时带 token 重试仍会被判\n              // captcha_invalid（client_id not match）。\n              'X-Client-Id': appClientId,\n              'Content-Type': 'application/json',"
+          if "'X-Client-Id': appClientId" not in s:
+              assert s.count(old_hdr) == 1, s.count(old_hdr)
+              s = s.replace(old_hdr, new_hdr)
+
+          old_flag = "      allowCaptchaRefresh: accessToken.isNotEmpty,"
+          if old_flag in s:
+              s = s.replace(old_flag, "      allowCaptchaRefresh: true,")
+
+          p.write_text(s, encoding='utf-8')
+          print('patched:', "'X-Client-Id': appClientId" in s, 'remaining_old_flag:', old_flag in s)
+          PY
+          git diff --stat
+          grep -n "X-Client-Id" lib/data/network/xunlei_api.dart | head -10
+          grep -n "allowCaptchaRefresh" lib/data/network/xunlei_api.dart | head -10
+
+      - name: 提交修复到 fork
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then
+            echo "源码已是修复后的版本，无需提交"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add lib/data/network/xunlei_api.dart
+          git commit -m "fix(xunlei): 游客分享请求带 X-Client-Id 并允许验证码盾重签"
+          git push origin HEAD:flutter
+
+  ios:
+    name: iOS 未签名 IPA
+    needs: patch
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26-intel
+            label: macos-26-intel
+          - runner: macos-15-intel
+            label: macos-15-intel
+          - runner: macos-26
+            label: macos-26
+          - runner: macos-15
+            label: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: flutter
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - name: 依赖解析
+        run: flutter pub get
+
+      - name: 生成 iOS 工程并打补丁
+        run: |
+          set -euo pipefail
+          flutter create --platforms=ios --org com.yunx --project-name yunx .
+          rm -f test/widget_test.dart yunx.iml flutter_*.log
+          python3 tool/ios/apply_ios_patches.py
+
+      - name: 生成 iOS 应用图标
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/iconvenv"
+          "$RUNNER_TEMP/iconvenv/bin/pip" install --quiet pillow
+          "$RUNNER_TEMP/iconvenv/bin/python" tool/ios/gen_app_icons.py
+
+      - name: 构建 iOS release（未签名）
+        run: flutter build ios --release --no-codesign
+
+      - name: 打包并发布未签名 IPA
+        run: |
+          set -euo pipefail
+          APP=build/ios/iphoneos/Runner.app
+          test -d "$APP" || { echo "::error::未找到 $APP"; ls -la build/ios 2>/dev/null || true; exit 1; }
+          rm -rf Payload yunx-ios-unsigned.ipa
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry yunx-ios-unsigned.ipa Payload
+          rm -rf Payload
+          ls -lh yunx-ios-unsigned.ipa
+          TAG="ios-${{ matrix.label }}-$(date -u +%Y%m%d-%H%M%S)"
+          echo "release tag: $TAG"
+          gh release create "$TAG" yunx-ios-unsigned.ipa --prerelease --title "$TAG" --notes "云析 iOS 未签名 IPA（含迅雷游客验证码盾修复）"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
