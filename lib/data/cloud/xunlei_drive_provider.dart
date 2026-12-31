@@ -281,9 +281,9 @@ class XunleiDriveProvider extends DriveProvider {
         captchaToken: captchaToken,
         userId: userId,
       );
-      for (var attempt = 0; attempt < 4; attempt++) {
+      for (var attempt = 0; attempt < 6; attempt++) {
         if (attempt > 0) {
-          await Future<void>.delayed(Duration(milliseconds: 350 * attempt));
+          await Future<void>.delayed(Duration(milliseconds: 300 * attempt));
         }
         final url = await _api.getFileMediaUrl(
           fileId: fileId,
@@ -292,7 +292,9 @@ class XunleiDriveProvider extends DriveProvider {
           captchaToken: captchaToken,
           userId: userId,
         );
-        if (url.isNotEmpty) return url;
+        if (url.isEmpty) continue;
+        // 首包探测通过才采用媒体链；失败时继续轮询，最终回退普通直链。
+        if (await _api.probeDownloadUrl(url: url)) return url;
       }
     } catch (_) {
       // 媒体通道失败：沿用普通直链

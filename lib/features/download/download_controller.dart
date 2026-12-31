@@ -15,6 +15,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../data/db/app_database.dart';
+import '../../data/download/background_keepalive.dart';
 import '../../data/download/download_foreground.dart';
 import '../../data/download/download_models.dart';
 import '../../data/download/download_path_policy.dart';
@@ -60,6 +61,8 @@ class DownloadController extends ChangeNotifier {
   String? _engineError;
   Timer? _revealTimer;
   String? _revealPath;
+  final BackgroundKeepAlive _keepAlive = const BackgroundKeepAlive();
+  bool _keepAliveActive = false;
 
   List<DownloadTaskRow> get tasks => List.unmodifiable(_tasks);
   Map<int, DownloadStats> get stats => Map.unmodifiable(_stats);
@@ -753,7 +756,13 @@ class DownloadController extends ChangeNotifier {
   }
 
   void _notify() {
-    if (!_disposed) notifyListeners();
+    if (_disposed) return;
+    final activeNow = _active.values.any((a) => !a.paused && !a.cancelled);
+    if (activeNow != _keepAliveActive) {
+      _keepAliveActive = activeNow;
+      unawaited(_keepAlive.setActive(activeNow));
+    }
+    notifyListeners();
   }
 
   static String _formatSpeed(double bytes) {
@@ -775,6 +784,10 @@ class DownloadController extends ChangeNotifier {
       active.cancelled = true;
     }
     _active.clear();
+    if (_keepAliveActive) {
+      _keepAliveActive = false;
+      unawaited(_keepAlive.setActive(false));
+    }
     unawaited(_safeStopForeground());
     unawaited(gopeed.stop());
     super.dispose();

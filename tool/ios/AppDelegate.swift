@@ -1,3 +1,4 @@
+import AVFoundation
 import Flutter
 import Photos
 import UIKit
@@ -31,26 +32,38 @@ import WebKit
 /// - `yunx/download_storage`：saveImage（保存图片到系统相册）/ pickDirectory（选择自定义下载目录）/
 ///   openFile（弹出系统「存储到文件」导出已下载文件）
 /// - `yunx/gopeed`：start / stop（调用 Gopeed.xcframework 里的 Go 内核）
+/// - `yunx/deep_links`：ready / open（接收 `yunx://resolve?url=...&pwd=...` 唤起）
+/// - `yunx/background_keepalive`：setActive（下载期间进入后台/锁屏时用静音音频保活）
 ///
 /// 其余通道（download_service、permissions、legacy_crypto、auth_backup 等）
 /// Dart 侧已有降级处理，这里不注册。
-final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate {
-  private static var shared: YunxIOSBridge?
+final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLifeCycleDelegate {
+  static var shared: YunxIOSBridge?
   private static let downloadFolderBookmarkKey = "yunx.ios.download_folder_bookmark"
 
   private let systemChannel: FlutterMethodChannel
   private let cookieChannel: FlutterMethodChannel
   private let storageChannel: FlutterMethodChannel
   private let gopeedChannel: FlutterMethodChannel
+  private let deepLinksChannel: FlutterMethodChannel
+  private let backgroundChannel: FlutterMethodChannel
   private var pickDirectoryResult: FlutterResult?
   private var exportResult: FlutterResult?
   private var shareResult: FlutterResult?
   private var scopedFolderURL: URL?
   private var scopedFolderActive = false
+  private var deepLinksReady = false
+  private var pendingDeepLinks: [[String: Any]] = []
 
   static func register(with registrar: FlutterPluginRegistrar) {
     let bridge = YunxIOSBridge(messenger: registrar.messenger())
     shared = bridge
+    // 提前初始化后台保活监听（锁屏/后台通知、音频中断恢复）。
+    _ = BackgroundKeepAlive.shared
+    if #available(iOS 13.0, *) {
+      // Flutter 3.35+ 默认走 UIScene 生命周期，URL 回调由场景代理转发给插件。
+      registrar.addSceneDelegate(bridge)
+    }
   }
 
   private init(messenger: FlutterBinaryMessenger) {
@@ -58,6 +71,11 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate {
     cookieChannel = FlutterMethodChannel(name: "yunx/webview_cookie", binaryMessenger: messenger)
     storageChannel = FlutterMethodChannel(name: "yunx/download_storage", binaryMessenger: messenger)
     gopeedChannel = FlutterMethodChannel(name: "yunx/gopeed", binaryMessenger: messenger)
+    deepLinksChannel = FlutterMethodChannel(name: "yunx/deep_links", binaryMessenger: messenger)
+    backgroundChannel = FlutterMethodChannel(
+      name: "yunx/background_keepalive",
+      binaryMessenger: messenger
+    )
     super.init()
 
     systemChannel.setMethodCallHandler { [weak self] call, result in
@@ -72,7 +90,106 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate {
     gopeedChannel.setMethodCallHandler { [weak self] call, result in
       self?.handleGopeed(call, result: result)
     }
+    deepLinksChannel.setMethodCallHandler { [weak self] call, result in
+      self?.handleDeepLinks(call, result: result)
+    }
+    backgroundChannel.setMethodCallHandler { [weak self] call, result in
+      self?.handleBackgroundKeepAlive(call, result: result)
+    }
     restoreScopedFolderAccess()
+  }
+
+  // MARK: - yunx/background_keepalive
+
+  private func handleBackgroundKeepAlive(
+    _ call: FlutterMethodCall,
+    result: @escaping FlutterResult
+  ) {
+    switch call.method {
+    case "setActive":
+      let active: Bool
+      if let value = call.arguments as? Bool {
+        active = value
+      } else if let args = call.arguments as? [String: Any] {
+        active = (args["active"] as? Bool) ?? false
+      } else {
+        active = false
+      }
+      BackgroundKeepAlive.shared.setActive(active)
+      result(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  // MARK: - yunx/deep_links
+
+  private func handleDeepLinks(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "ready":
+      deepLinksReady = true
+      flushPendingDeepLinks()
+      result(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  /// 处理 `yunx://resolve?url=<分享链接>&pwd=<提取码>`，冷启动/后台唤起都走这里。
+  @discardableResult
+  func handleIncomingURL(_ url: URL) -> Bool {
+    guard url.scheme?.lowercased() == "yunx" else { return false }
+    guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+      return false
+    }
+    let items = components.queryItems ?? []
+    let raw =
+      items.first(where: { $0.name.lowercased() == "url" })?.value?
+      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    guard !raw.isEmpty else { return false }
+    let pwd =
+      items.first(where: {
+        let name = $0.name.lowercased()
+        return name == "pwd" || name == "password" || name == "passcode"
+      })?.value ?? ""
+    let payload: [String: Any] = ["text": raw, "pwd": pwd, "source": "link"]
+    if deepLinksReady {
+      deepLinksChannel.invokeMethod("open", arguments: payload)
+    } else {
+      pendingDeepLinks.append(payload)
+    }
+    return true
+  }
+
+  private func flushPendingDeepLinks() {
+    guard deepLinksReady, !pendingDeepLinks.isEmpty else { return }
+    let queued = pendingDeepLinks
+    pendingDeepLinks.removeAll()
+    for payload in queued {
+      deepLinksChannel.invokeMethod("open", arguments: payload)
+    }
+  }
+
+  // MARK: - FlutterSceneLifeCycleDelegate
+
+  func scene(
+    _ scene: UIScene,
+    willConnectTo session: UISceneSession,
+    options connectionOptions: UISceneConnectionOptions?
+  ) -> Bool {
+    var handled = false
+    for context in connectionOptions?.urlContexts ?? [] where handleIncomingURL(context.url) {
+      handled = true
+    }
+    return handled
+  }
+
+  func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) -> Bool {
+    var handled = false
+    for context in URLContexts where handleIncomingURL(context.url) {
+      handled = true
+    }
+    return handled
   }
 
   // MARK: - yunx/gopeed
@@ -195,6 +312,15 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate {
       handleExportFile(call, result: result)
     case "shareFile":
       handleShareFile(call, result: result)
+    case "currentDownloadFolder":
+      if let url = scopedFolderURL {
+        result(["uri": url.path, "name": url.lastPathComponent])
+      } else {
+        result(nil)
+      }
+    case "clearDownloadDirectory":
+      clearScopedFolder()
+      result(nil)
     default:
       result(FlutterMethodNotImplemented)
     }
@@ -389,6 +515,16 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate {
     }
   }
 
+  /// 恢复默认下载目录：停掉 security-scoped 访问并删除持久化书签，避免下次启动又恢复旧目录。
+  private func clearScopedFolder() {
+    if let url = scopedFolderURL, scopedFolderActive {
+      url.stopAccessingSecurityScopedResource()
+    }
+    scopedFolderURL = nil
+    scopedFolderActive = false
+    UserDefaults.standard.removeObject(forKey: Self.downloadFolderBookmarkKey)
+  }
+
   // MARK: - UIDocumentPickerDelegate
 
   func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
@@ -417,6 +553,149 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate {
       exportResult = nil
       result(nil)
     }
+  }
+}
+
+/// 下载期间进入后台/锁屏时保持进程存活：
+/// - Info.plist 开启 `UIBackgroundModes = audio`；
+/// - 退到后台且存在活动下载任务时，以 `.playback` 音频会话循环播放极低幅度静音 PCM；
+/// - 同时申请一次 `beginBackgroundTask` 兜底，切回前台或下载任务结束后停止音频并释放。
+final class BackgroundKeepAlive {
+  static let shared = BackgroundKeepAlive()
+
+  private var active = false
+  private var player: AVAudioPlayer?
+  private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+
+  private init() {
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleInterruption(_:)),
+      name: AVAudioSession.interruptionNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleDidEnterBackground),
+      name: UIApplication.didEnterBackgroundNotification,
+      object: nil
+    )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handleWillEnterForeground),
+      name: UIApplication.willEnterForegroundNotification,
+      object: nil
+    )
+  }
+
+  func setActive(_ on: Bool) {
+    DispatchQueue.main.async {
+      self.active = on
+      if on {
+        self.startAudio()
+      } else {
+        self.stopAudio()
+      }
+    }
+  }
+
+  @objc private func handleDidEnterBackground() {
+    DispatchQueue.main.async {
+      guard self.active else { return }
+      self.startAudio()
+    }
+  }
+
+  @objc private func handleWillEnterForeground() {
+    DispatchQueue.main.async {
+      guard !self.active else { return }
+      self.stopAudio()
+    }
+  }
+
+  private func startAudio() {
+    guard active else { return }
+    if player == nil {
+      guard let audio = try? AVAudioPlayer(data: Self.silentPcmWav()) else { return }
+      audio.numberOfLoops = -1
+      audio.volume = 1
+      audio.prepareToPlay()
+      player = audio
+    }
+    let session = AVAudioSession.sharedInstance()
+    try? session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+    try? session.setActive(true)
+    if player?.isPlaying != true {
+      player?.play()
+    }
+    if UIApplication.shared.applicationState == .background && backgroundTask == .invalid {
+      backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "YunxDownload") {
+        [weak self] in
+        self?.endBackgroundTask()
+      }
+    }
+  }
+
+  private func stopAudio() {
+    player?.stop()
+    endBackgroundTask()
+    try? AVAudioSession.sharedInstance().setActive(
+      false,
+      options: [.notifyOthersOnDeactivation]
+    )
+  }
+
+  private func endBackgroundTask() {
+    guard backgroundTask != .invalid else { return }
+    let task = backgroundTask
+    backgroundTask = .invalid
+    UIApplication.shared.endBackgroundTask(task)
+  }
+
+  @objc private func handleInterruption(_ notification: Notification) {
+    guard
+      let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+      let type = AVAudioSession.InterruptionType(rawValue: raw),
+      type == .ended, active
+    else { return }
+    DispatchQueue.main.async { [weak self] in
+      self?.startAudio()
+    }
+  }
+
+  /// 生成 1 秒 8kHz 单声道 16-bit PCM 的静音 WAV（幅度 ±1，避免全零流被系统按静音优化）。
+  private static func silentPcmWav() -> Data {
+    let sampleRate: UInt32 = 8000
+    let samples = Int(sampleRate)
+    let dataSize = samples * 2
+    var bytes: [UInt8] = []
+    func appendLE32(_ value: UInt32) {
+      bytes.append(UInt8(value & 0xFF))
+      bytes.append(UInt8((value >> 8) & 0xFF))
+      bytes.append(UInt8((value >> 16) & 0xFF))
+      bytes.append(UInt8((value >> 24) & 0xFF))
+    }
+    func appendLE16(_ value: UInt16) {
+      bytes.append(UInt8(value & 0xFF))
+      bytes.append(UInt8((value >> 8) & 0xFF))
+    }
+    bytes.append(contentsOf: Array("RIFF".utf8))
+    appendLE32(UInt32(36 + dataSize))
+    bytes.append(contentsOf: Array("WAVEfmt ".utf8))
+    appendLE32(16)
+    appendLE16(1)
+    appendLE16(1)
+    appendLE32(sampleRate)
+    appendLE32(sampleRate * 2)
+    appendLE16(2)
+    appendLE16(16)
+    bytes.append(contentsOf: Array("data".utf8))
+    appendLE32(UInt32(dataSize))
+    for index in 0..<samples {
+      let sample: Int16 = index % 2 == 0 ? 1 : -1
+      appendLE16(UInt16(bitPattern: sample))
+    }
+    return Data(bytes)
   }
 }
 

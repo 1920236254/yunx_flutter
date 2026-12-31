@@ -74,6 +74,8 @@ def patch_info_plist() -> None:
     info["NSLocalNetworkUsageDescription"] = "用于把已下载的文件通过局域网发送到同一 Wi-Fi 下的电脑浏览器。"
     info["NSPhotoLibraryAddUsageDescription"] = "用于把下载的图片和视频保存到系统相册。"
     info["UIFileSharingEnabled"] = True
+    # 下载期间退到后台/锁屏时用静音音频保活，让 Gopeed 内核继续传输。
+    info["UIBackgroundModes"] = ["audio"]
 
     with INFO_PLIST.open("wb") as fh:
         plistlib.dump(info, fh, sort_keys=True)

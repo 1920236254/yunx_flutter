@@ -63,13 +63,15 @@ class _SettingsPageState extends State<SettingsPage> {
     final settings = AppSettingsScope.maybeOf(context);
     final thumbnails = settings?.cloudThumbnails ?? true;
     final desktop = AppPlatform.isDesktop;
+    final ios = AppPlatform.isIOS;
     final groups = <_Group>[
       _Group('下载', [
         _Item(
           icon: Icons.grain,
           title: '下载线程',
           subtitle: '按平台设置并发分片数',
-          value: '${settings?.downloadThreads ?? 8} 线程',
+          value:
+              '${settings?.downloadThreads ?? AppSettings.defaultDownloadThreads} 线程',
           openPage: (context, close) => DownloadThreadsPage(onClose: close),
         ),
         _Item(
@@ -77,16 +79,24 @@ class _SettingsPageState extends State<SettingsPage> {
           title: '下载目录',
           subtitle: settings?.hasCustomDownloadDirectory ?? false
               ? (desktop ? '文件保存到自定义文件夹' : '下载完成后保存到自定义文件夹')
-              : (desktop ? '文件保存到系统「下载」文件夹' : '文件保存到系统 Download 目录'),
+              : (desktop
+                    ? '文件保存到系统「下载」文件夹'
+                    : ios
+                    ? '默认保存到「文件」App → 云析 → Downloads'
+                    : '文件保存到系统 Download 目录'),
           value: (settings?.hasCustomDownloadDirectory ?? false)
               ? settings?.downloadDirectoryName ?? 'Download'
-              : (desktop ? '系统下载文件夹' : 'Download'),
+              : (desktop
+                    ? '系统下载文件夹'
+                    : ios
+                    ? '云析/Downloads'
+                    : 'Download'),
           onTap: _pickDownloadDirectory,
         ),
         _Item(
           icon: Icons.tune,
           title: '其他下载设置',
-          subtitle: desktop ? '并发任务与下载引擎诊断' : '并发任务、通知与后台下载',
+          subtitle: desktop || ios ? '并发任务与下载引擎诊断' : '并发任务、通知与后台下载',
           openPage: (context, close) => DownloadSettingsPage(onClose: close),
         ),
       ]),
@@ -184,7 +194,7 @@ class _SettingsPageState extends State<SettingsPage> {
           onTap: _importAuth,
         ),
       ]),
-      if (!desktop)
+      if (AppPlatform.isAndroid)
         _Group('链接唤起', [
           _Item(
             icon: Icons.link_outlined,
@@ -340,6 +350,7 @@ class _SettingsPageState extends State<SettingsPage> {
     final settings = AppSettingsScope.maybeOf(context);
     if (settings == null) return;
     final desktop = AppPlatform.isDesktop;
+    final ios = AppPlatform.isIOS;
 
     Widget options(BuildContext popupContext) {
       final theme = Theme.of(popupContext);
@@ -348,8 +359,16 @@ class _SettingsPageState extends State<SettingsPage> {
         children: [
           ListTile(
             leading: const Icon(Icons.download_outlined),
-            title: Text(desktop ? '系统下载文件夹' : '系统下载目录'),
-            subtitle: Text(desktop ? '保存到系统「下载」文件夹' : '保存到系统 Download 文件夹'),
+            title: Text(
+              desktop ? '系统下载文件夹' : (ios ? '默认下载目录' : '系统下载目录'),
+            ),
+            subtitle: Text(
+              desktop
+                  ? '保存到系统「下载」文件夹'
+                  : ios
+                  ? '保存到「文件」App → 云析 → Downloads'
+                  : '保存到系统 Download 文件夹',
+            ),
             trailing: !settings.hasCustomDownloadDirectory
                 ? Icon(Icons.check, color: theme.colorScheme.primary)
                 : null,
@@ -410,8 +429,11 @@ class _SettingsPageState extends State<SettingsPage> {
     if (action == null) return;
     if (action == _DirectoryAction.system) {
       await settings.clearDownloadDirectory();
+      if (ios) {
+        await const DownloadStorage().clearIOSDirectoryBookmark();
+      }
       if (mounted) {
-        showYunxSnackBar(context, '已恢复系统下载目录');
+        showYunxSnackBar(context, ios ? '已恢复默认下载目录' : '已恢复系统下载目录');
       }
       return;
     }

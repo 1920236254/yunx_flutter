@@ -1,6 +1,7 @@
 package com.yunx.flutter
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Intent
@@ -469,6 +470,18 @@ class MainActivity : FlutterActivity() {
                             result.success(null)
                         } catch (e: Exception) {
                             result.error("open_failed", e.message, null)
+                        }
+                    }
+                    "shareFile" -> {
+                        try {
+                            shareDownloadFile(
+                                call.argument<String>("uri") ?: "",
+                                call.argument<String>("path") ?: "",
+                                call.argument<String>("mimeType") ?: "",
+                            )
+                            result.success(null)
+                        } catch (e: Exception) {
+                            result.error("share_failed", e.message, null)
                         }
                     }
                     "installApk" -> {
@@ -1216,6 +1229,39 @@ class MainActivity : FlutterActivity() {
             startActivity(intent)
         } catch (_: ActivityNotFoundException) {
             throw IllegalStateException("没有可以打开该文件的应用")
+        }
+    }
+
+    private fun shareDownloadFile(uri: String, path: String, mimeType: String) {
+        val parsed = when {
+            uri.startsWith("content:") -> Uri.parse(uri)
+            uri.startsWith("file:") -> {
+                val file = File(Uri.parse(uri).path ?: throw IllegalStateException("文件不存在"))
+                if (!file.exists()) throw IllegalStateException("文件不存在")
+                FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            }
+            path.isNotEmpty() -> {
+                val file = File(path)
+                if (!file.exists()) throw IllegalStateException("文件不存在")
+                FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            }
+            else -> throw IllegalStateException("文件不存在")
+        }
+        val type = mimeType.ifEmpty { "application/octet-stream" }
+        val send = Intent(Intent.ACTION_SEND).apply {
+            setType(type)
+            putExtra(Intent.EXTRA_STREAM, parsed)
+            clipData = ClipData.newUri(contentResolver, "下载文件", parsed)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(send, "分享文件").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(chooser)
+        } catch (_: ActivityNotFoundException) {
+            throw IllegalStateException("没有可以接收分享的应用")
         }
     }
 

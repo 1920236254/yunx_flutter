@@ -853,6 +853,47 @@ class XunleiApi {
     return _firstMediaUrl(data);
   }
 
+  /// 轻量探测媒体直链：发 `Range: bytes=0-0` 只建立首包，确认返回 200/206 且流可用。
+  /// 下载前先验证，避免把 403/过期的媒体链交给 Gopeed 后在下载阶段失败。
+  Future<bool> probeDownloadUrl({
+    required String url,
+    String userAgent = downloadUa,
+  }) async {
+    if (url.isEmpty) return false;
+    final Uri uri;
+    try {
+      uri = Uri.parse(url);
+    } catch (_) {
+      return false;
+    }
+    if (uri.scheme != 'http' && uri.scheme != 'https') return false;
+    try {
+      final response = await _dio.getUri<ResponseBody>(
+        uri,
+        options: Options(
+          headers: {
+            'User-Agent': userAgent,
+            'Range': 'bytes=0-0',
+          },
+          responseType: ResponseType.stream,
+          followRedirects: true,
+          validateStatus: (_) => true,
+          receiveTimeout: const Duration(seconds: 5),
+          sendTimeout: const Duration(seconds: 5),
+        ),
+      );
+      final status = response.statusCode ?? 0;
+      final body = response.data;
+      if (body != null) {
+        final subscription = body.stream.listen((_) {}, onError: (_) {});
+        await subscription.cancel();
+      }
+      return status == 200 || status == 206;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static String _firstMediaUrl(Map<String, dynamic> data) {
     final medias = data['medias'];
     if (medias is! List) return '';

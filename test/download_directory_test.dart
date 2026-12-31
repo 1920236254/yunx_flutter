@@ -185,6 +185,45 @@ void main() {
     );
   });
 
+  test('iOS 下载目录按书签恢复路径保存，并可清除书签', () async {
+    const channel = MethodChannel('yunx/download_storage');
+    final calls = <MethodCall>[];
+    final temp = await Directory.systemTemp.createTemp('yunx-ios-bookmark-');
+    addTearDown(() async {
+      if (await temp.exists()) await temp.delete(recursive: true);
+    });
+    final resolved = Directory(p.join(temp.path, '恢复后的目录'));
+    await resolved.create(recursive: true);
+    final source = File(p.join(temp.path, 'source.bin'));
+    await source.writeAsBytes([1, 2, 3]);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          calls.add(call);
+          if (call.method == 'currentDownloadFolder') {
+            return {'uri': resolved.path, 'name': '恢复后的目录'};
+          }
+          return null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
+
+    const storage = DownloadStorage(iosOverride: true, desktopOverride: true);
+    final saved = await storage.save(
+      path: source.path,
+      fileName: 'a.bin',
+      mimeType: 'application/octet-stream',
+      treeUri: '/stale/old-container-path',
+    );
+    expect(saved.uri, p.join(resolved.path, 'a.bin'));
+    expect(await File(saved.uri).exists(), isTrue);
+    expect(calls.any((call) => call.method == 'currentDownloadFolder'), isTrue);
+
+    await storage.clearIOSDirectoryBookmark();
+    expect(calls.last.method, 'clearDownloadDirectory');
+  });
+
   test('Windows 桌面保存会复制到自定义目录并自动避开重名', () async {
     final temp = await Directory.systemTemp.createTemp('yunx-download-test-');
     addTearDown(() async {

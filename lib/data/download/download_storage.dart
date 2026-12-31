@@ -103,6 +103,31 @@ class DownloadStorage {
     );
   }
 
+  /// iOS：读取原生书签恢复后的当前下载目录路径。
+  /// 应用容器路径在重装/升级后可能变化，原生恢复书签后以它返回的路径为准。
+  Future<String?> currentIOSDirectoryPath() async {
+    if (!usesIOS) return null;
+    try {
+      final result = await _channel.invokeMapMethod<String, Object?>(
+        'currentDownloadFolder',
+      );
+      final uri = result?['uri'] as String? ?? '';
+      return uri.trim().isEmpty ? null : uri;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// iOS：清除原生侧保存的下载目录书签并停止 security-scoped 访问。
+  Future<void> clearIOSDirectoryBookmark() async {
+    if (!usesIOS) return;
+    try {
+      await _channel.invokeMethod<void>('clearDownloadDirectory');
+    } catch (_) {
+      // 老版本原生壳没有该通道时忽略。
+    }
+  }
+
   Future<void> delete({String uri = '', String path = ''}) async {
     if (usesLocalFiles) {
       final target = _localPath(uri.isNotEmpty ? uri : path);
@@ -286,9 +311,21 @@ class DownloadStorage {
         trimmed = '';
       }
     }
+    if (usesIOS && trimmed.isNotEmpty && !trimmed.startsWith('content://')) {
+      // iOS 自定义目录以原生书签解析出的实时路径为准，避免容器路径迁移后写入旧路径。
+      final resolved = await currentIOSDirectoryPath();
+      if (resolved != null && resolved.isNotEmpty) trimmed = resolved;
+    }
     if (trimmed.isNotEmpty && !trimmed.startsWith('content://')) {
       final directory = Directory(trimmed);
-      await directory.create(recursive: true);
+      try {
+        await directory.create(recursive: true);
+      } on FileSystemException {
+        if (usesIOS) {
+          throw const DownloadException('自定义下载目录已失效，请到设置页重新选择');
+        }
+        rethrow;
+      }
       return directory;
     }
     // iOS 使用应用文档目录（Info.plist 开启 UIFileSharingEnabled 后可在「文件」App 看到）。

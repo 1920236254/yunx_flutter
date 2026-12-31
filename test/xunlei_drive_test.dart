@@ -296,4 +296,85 @@ void main() {
     expect(link.url, 'https://cdn.example.com/media');
     expect(link.fileName, 'app.apk');
   });
+
+  test('迅雷分享下载：媒体通道首包探测失败时回退普通直链', () async {
+    final adapter = _FakeAdapter((options) {
+      final path = options.uri.path;
+      if (path == '/drive/v1/share') {
+        return _json({
+          'title': '迅雷分享',
+          'share_status': 'PASS_CODE_OK',
+          'pass_code_token': 'PCT',
+          'next_page_token': '',
+          'files': [
+            {'id': 'f1', 'name': 'app.apk', 'size': 1024, 'kind': 'drive#file'},
+          ],
+        });
+      }
+      if (path == '/drive/v1/files' && options.method == 'GET') {
+        return _json({'files': <Object>[], 'next_page_token': ''});
+      }
+      if (path == '/drive/v1/files' && options.method == 'POST') {
+        return _json({'id': 'tmpdir'});
+      }
+      if (path == '/drive/v1/share/restore') {
+        return _json({'file_id': 'new1'});
+      }
+      if (path == '/drive/v1/files/new1' && options.method == 'GET') {
+        if (options.uri.queryParameters.containsKey('usage')) {
+          return _json({
+            'id': 'new1',
+            'name': 'app.apk',
+            'size': 1024,
+            'links': {
+              'application/octet-stream': {
+                'url': 'https://cdn.example.com/regular',
+              },
+            },
+          });
+        }
+        return _json({
+          'id': 'new1',
+          'name': 'app.apk.mp4',
+          'size': 1024,
+          'medias': [
+            {
+              'link': {'url': 'https://cdn.example.com/media'},
+            },
+          ],
+        });
+      }
+      if (path == '/drive/v1/files/new1' && options.method == 'PATCH') {
+        return _json({'id': 'new1'});
+      }
+      if (path == '/drive/v1/files:batchTrash') {
+        return _json({'id': 'new1'});
+      }
+      if (path == '/media') {
+        return ResponseBody.fromString('', 403);
+      }
+      return _json({'error': 'unexpected', 'path': path});
+    });
+    final provider = XunleiDriveProvider(
+      api: XunleiApi(dio: _dioWith(adapter)),
+    );
+    final account = _account();
+    final session = await provider.createShareSession(
+      shareId: 'share1',
+      pwd: 'abcd',
+      account: account,
+    );
+    final files = await provider.listShareFiles(
+      session: session,
+      dirFid: '',
+      account: account,
+    );
+    final link = await provider.getShareDownloadLink(
+      session: session,
+      file: files.single,
+      account: account,
+    );
+    expect(link.url, 'https://cdn.example.com/regular');
+    expect(link.fileName, 'app.apk');
+  });
 }
