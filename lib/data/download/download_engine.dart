@@ -191,6 +191,11 @@ class DownloadEngine {
           if (error is! _RangeIgnored) cancelToken.cancel();
           break;
         } finally {
+          // 取消或异常退出时，已写入分片的字节会在外层 raf.close() 前落盘；
+          // 同步到 persistedReceived，下次续传才能从实际进度继续。
+          if (!segment.complete) {
+            segment.persistedReceived = segment.received;
+          }
           active--;
         }
       }
