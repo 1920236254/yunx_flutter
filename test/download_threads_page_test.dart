@@ -66,7 +66,7 @@ void main() {
     expect(settings.downloadThreads, 16);
     expect(settings.downloadThreadsFor('quark'), 16);
     expect(settings.downloadThreadsFor('uc'), 16);
-    expect(settings.downloadThreadsFor('xunlei'), 8);
+    expect(settings.downloadThreadsFor('xunlei'), 32);
     expect(settings.downloadThreadsFor('baidu'), 16);
     expect(settings.downloadThreadsFor('pan115'), 8);
     expect(settings.downloadThreadsFor('lanzou'), 4);
@@ -104,7 +104,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('推荐 16 线程：单连接限速明显'), findsOneWidget);
-    expect(find.textContaining('推荐 8 线程：过高可能被 CDN 拒绝 Range'), findsOneWidget);
+    expect(find.textContaining('推荐 32 线程：配合迅雷视频通道加速'), findsOneWidget);
 
     await tester.tap(find.text('夸克网盘'));
     await tester.pumpAndSettle();

@@ -31,7 +31,7 @@ Map<String, String> buildDownloadHeaders({
   final cookie = account?.cookie;
   switch (platform) {
     case SharePlatform.xunlei:
-      headers['User-Agent'] = XunleiApi.appUa;
+      headers['User-Agent'] = XunleiApi.downloadUa;
     case SharePlatform.baidu:
       if (cookie != null) headers['Cookie'] = cookie;
       headers['User-Agent'] = BaiduApi.uaNetdisk;

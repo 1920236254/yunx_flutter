@@ -14,6 +14,7 @@ import 'package:yunx/data/network/quark_constants.dart';
 import 'package:yunx/data/network/quark_models.dart';
 import 'package:yunx/data/network/share_platform.dart';
 import 'package:yunx/data/network/uc_constants.dart';
+import 'package:yunx/data/network/xunlei_api.dart';
 
 Account _account(String cookie) {
   return Account(
@@ -81,6 +82,14 @@ void main() {
     expect(lanzou['User-Agent'], LanzouApi.webUa);
     expect(lanzou['Cookie'], LanzouApi.downloadCookie);
     expect(lanzou['Referer'], endsWith('/'));
+  });
+
+  test('迅雷下载使用 Android 运行时 UA，适配视频通道路由', () {
+    final headers = buildDownloadHeaders(
+      platform: SharePlatform.xunlei,
+      link: _link(''),
+    );
+    expect(headers['User-Agent'], XunleiApi.downloadUa);
   });
 
   test('下载请求头直接复用预览头构造器', () {

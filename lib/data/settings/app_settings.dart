@@ -54,7 +54,7 @@ class AppSettings extends ChangeNotifier {
   static const downloadThreadRecommendations = <String, int>{
     'quark': 16,
     'uc': 16,
-    'xunlei': 8,
+    'xunlei': 32,
     'baidu': 16,
     'c139': 16,
     'pan123': 16,
@@ -68,7 +68,7 @@ class AppSettings extends ChangeNotifier {
   static const downloadThreadNotes = <String, String>{
     'quark': '推荐 16 线程：单连接限速明显，16 线程可跑满且不易触发并发限制',
     'uc': '推荐 16 线程：与夸克同源 CDN，16 线程稳定',
-    'xunlei': '推荐 8 线程：过高可能被 CDN 拒绝 Range',
+    'xunlei': '推荐 32 线程：配合迅雷视频通道加速，单连接限速时多线程跑满带宽',
     'baidu': '推荐 16 线程：单连接限速，16 线程提速明显',
     'c139': '推荐 16 线程：移动 CDN 16 线程稳定',
     'pan123': '推荐 16 线程：本身不限速，16 线程足够跑满',

@@ -36,19 +36,16 @@ class _FakeAdapter implements HttpClientAdapter {
 }
 
 ResponseBody _json(Object payload) => ResponseBody.fromString(
-      jsonEncode(payload),
-      200,
-      headers: {
-        Headers.contentTypeHeader: [Headers.jsonContentType],
-      },
-    );
+  jsonEncode(payload),
+  200,
+  headers: {
+    Headers.contentTypeHeader: [Headers.jsonContentType],
+  },
+);
 
 Dio _dioWith(_FakeAdapter adapter) {
   final dio = Dio(
-    BaseOptions(
-      responseType: ResponseType.plain,
-      validateStatus: (_) => true,
-    ),
+    BaseOptions(responseType: ResponseType.plain, validateStatus: (_) => true),
   );
   dio.httpClientAdapter = adapter;
   return dio;
@@ -63,22 +60,22 @@ Map<String, dynamic> _body(RequestOptions options) {
 }
 
 Account _account() => Account(
-      id: 'xunlei:1',
-      platform: 'xunlei',
-      nickname: '迅雷用户',
-      remark: '',
-      isPrimary: true,
-      kind: CredentialKind.token,
-      credential: const {
-        'accessToken': 'AT',
-        'refreshToken': 'RT',
-        'deviceId': 'DEV',
-        'captchaToken': 'OLD',
-        'userId': '42',
-      },
-      status: AccountStatus.active,
-      updatedAt: DateTime(2026),
-    );
+  id: 'xunlei:1',
+  platform: 'xunlei',
+  nickname: '迅雷用户',
+  remark: '',
+  isPrimary: true,
+  kind: CredentialKind.token,
+  credential: const {
+    'accessToken': 'AT',
+    'refreshToken': 'RT',
+    'deviceId': 'DEV',
+    'captchaToken': 'OLD',
+    'userId': '42',
+  },
+  status: AccountStatus.active,
+  updatedAt: DateTime(2026),
+);
 
 void main() {
   test('分享：匿名参数、pass_code_token 与文件字段', () async {
@@ -101,12 +98,7 @@ void main() {
             'parent_id': '',
             'modified_time': '2026-01-01T00:00:00Z',
           },
-          {
-            'id': 'd1',
-            'name': '文件夹',
-            'kind': 'drive#folder',
-            'parent_id': '',
-          },
+          {'id': 'd1', 'name': '文件夹', 'kind': 'drive#folder', 'parent_id': ''},
         ],
       });
     });
@@ -136,12 +128,7 @@ void main() {
         expect(options.uri.queryParameters['parent_id'], '');
         return _json({
           'files': [
-            {
-              'id': 'f1',
-              'name': '文档.pdf',
-              'size': 4096,
-              'kind': 'drive#file',
-            },
+            {'id': 'f1', 'name': '文档.pdf', 'size': 4096, 'kind': 'drive#file'},
           ],
           'next_page_token': '',
         });
@@ -186,10 +173,7 @@ void main() {
           return _json({'error': 'captcha_invalid'});
         }
         expect(options.headers['X-Captcha-Token'], 'NEW');
-        return _json({
-          'files': <Object>[],
-          'next_page_token': '',
-        });
+        return _json({'files': <Object>[], 'next_page_token': ''});
       }
       if (options.uri.path == '/v1/shield/captcha/init') {
         return _json({'captcha_token': 'NEW'});
@@ -209,16 +193,16 @@ void main() {
   });
 
   test('文件详情解析 links.application/octet-stream.url', () async {
-    final adapter = _FakeAdapter((_) => _json({
-          'id': 'f1',
-          'name': '视频.mp4',
-          'size': 2048,
-          'links': {
-            'application/octet-stream': {
-              'url': 'https://cdn.example.com/xunlei',
-            },
-          },
-        }));
+    final adapter = _FakeAdapter(
+      (_) => _json({
+        'id': 'f1',
+        'name': '视频.mp4',
+        'size': 2048,
+        'links': {
+          'application/octet-stream': {'url': 'https://cdn.example.com/xunlei'},
+        },
+      }),
+    );
     final api = XunleiApi(dio: _dioWith(adapter));
 
     final link = await api.getFileDetail(
@@ -230,5 +214,86 @@ void main() {
     );
     expect(link.url, 'https://cdn.example.com/xunlei');
     expect(link.fileName, '视频.mp4');
+  });
+
+  test('迅雷分享下载：普通文件改名为 mp4 后取视频通道直链', () async {
+    final renameNames = <String>[];
+    final adapter = _FakeAdapter((options) {
+      final path = options.uri.path;
+      if (path == '/drive/v1/share') {
+        return _json({
+          'title': '迅雷分享',
+          'share_status': 'PASS_CODE_OK',
+          'pass_code_token': 'PCT',
+          'next_page_token': '',
+          'files': [
+            {'id': 'f1', 'name': 'app.apk', 'size': 1024, 'kind': 'drive#file'},
+          ],
+        });
+      }
+      if (path == '/drive/v1/files' && options.method == 'GET') {
+        return _json({'files': <Object>[], 'next_page_token': ''});
+      }
+      if (path == '/drive/v1/files' && options.method == 'POST') {
+        return _json({'id': 'tmpdir'});
+      }
+      if (path == '/drive/v1/share/restore') {
+        return _json({'file_id': 'new1'});
+      }
+      if (path == '/drive/v1/files/new1' && options.method == 'GET') {
+        if (options.uri.queryParameters.containsKey('usage')) {
+          return _json({
+            'id': 'new1',
+            'name': 'app.apk',
+            'size': 1024,
+            'links': {
+              'application/octet-stream': {
+                'url': 'https://cdn.example.com/regular',
+              },
+            },
+          });
+        }
+        return _json({
+          'id': 'new1',
+          'name': 'app.apk.mp4',
+          'size': 1024,
+          'medias': [
+            {
+              'link': {'url': 'https://cdn.example.com/media'},
+            },
+          ],
+        });
+      }
+      if (path == '/drive/v1/files/new1' && options.method == 'PATCH') {
+        renameNames.add('${_body(options)['name']}');
+        return _json({'id': 'new1'});
+      }
+      if (path == '/drive/v1/files:batchTrash') {
+        return _json({'id': 'new1'});
+      }
+      return _json({'error': 'unexpected', 'path': path});
+    });
+    final provider = XunleiDriveProvider(
+      api: XunleiApi(dio: _dioWith(adapter)),
+    );
+    final account = _account();
+    final session = await provider.createShareSession(
+      shareId: 'share1',
+      pwd: 'abcd',
+      account: account,
+    );
+    final files = await provider.listShareFiles(
+      session: session,
+      dirFid: '',
+      account: account,
+    );
+    final link = await provider.getShareDownloadLink(
+      session: session,
+      file: files.single,
+      account: account,
+    );
+    expect(renameNames, ['app.apk.mp4']);
+    expect(link.url, 'https://cdn.example.com/media');
+    expect(link.fileName, 'app.apk');
   });
 }

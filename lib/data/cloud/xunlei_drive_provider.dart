@@ -241,6 +241,65 @@ class XunleiDriveProvider extends DriveProvider {
     return all;
   }
 
+  static const Set<String> _videoExtensions = {
+    'mp4',
+    'm4v',
+    'mkv',
+    'webm',
+    'mov',
+    'avi',
+    'flv',
+    'ts',
+    'm3u8',
+    'wmv',
+    'rmvb',
+    '3gp',
+  };
+
+  static bool _isVideoName(String name) {
+    final dot = name.lastIndexOf('.');
+    if (dot < 0 || dot == name.length - 1) return false;
+    return _videoExtensions.contains(name.substring(dot + 1).toLowerCase());
+  }
+
+  /// 非视频文件也被迅雷限速：把临时转存副本改名成 `.mp4`，走视频播放通道取
+  /// 不限速直链（OpenList 迅雷驱动同款做法）。取不到媒体链时回退普通直链。
+  Future<String> _resolveMediaChannelUrl({
+    required String fileId,
+    required String fileName,
+    required String accessToken,
+    required String deviceId,
+    required String captchaToken,
+    required String userId,
+  }) async {
+    try {
+      await _api.renameFile(
+        fileId: fileId,
+        name: '$fileName.mp4',
+        accessToken: accessToken,
+        deviceId: deviceId,
+        captchaToken: captchaToken,
+        userId: userId,
+      );
+      for (var attempt = 0; attempt < 4; attempt++) {
+        if (attempt > 0) {
+          await Future<void>.delayed(Duration(milliseconds: 350 * attempt));
+        }
+        final url = await _api.getFileMediaUrl(
+          fileId: fileId,
+          accessToken: accessToken,
+          deviceId: deviceId,
+          captchaToken: captchaToken,
+          userId: userId,
+        );
+        if (url.isNotEmpty) return url;
+      }
+    } catch (_) {
+      // 媒体通道失败：沿用普通直链
+    }
+    return '';
+  }
+
   @override
   Future<DownloadLink> getShareDownloadLink({
     required ShareSession session,
@@ -277,6 +336,18 @@ class XunleiDriveProvider extends DriveProvider {
         captchaToken: creds.captchaToken,
         userId: creds.userId,
       );
+      var downloadUrl = link.url;
+      if (!_isVideoName(file.name)) {
+        final mediaUrl = await _resolveMediaChannelUrl(
+          fileId: newId,
+          fileName: file.name,
+          accessToken: creds.accessToken,
+          deviceId: creds.deviceId,
+          captchaToken: creds.captchaToken,
+          userId: creds.userId,
+        );
+        if (mediaUrl.isNotEmpty) downloadUrl = mediaUrl;
+      }
       try {
         await _api.deleteFiles(
           ids: [newId],
@@ -291,7 +362,7 @@ class XunleiDriveProvider extends DriveProvider {
       return DownloadLink(
         fid: newId,
         fileName: file.name,
-        url: link.url,
+        url: downloadUrl,
         size: link.size == 0 ? file.size : link.size,
         cookie: '',
       );

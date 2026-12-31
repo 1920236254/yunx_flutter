@@ -128,6 +128,10 @@ class XunleiApi {
   static const String webUa =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
 
+  /// 下载直链（含视频通道路由）要求的 Android 运行时 UA，与 OpenList 迅雷驱动一致。
+  static const String downloadUa =
+      'Dalvik/2.1.0 (Linux; U; Android 12; M2004J7AC Build/SP1A.210812.016)';
+
   static const String loginUrl = '$authBase/xluser.core.login/v3/login';
   static const String sendSmsUrl = '$authBase/xluser.core.login/v3/sendsms';
   static const String smsLoginUrl = '$authBase/xluser.core.login/v3/smslogin';
@@ -503,6 +507,7 @@ class XunleiApi {
     String userId = '',
     Map<String, dynamic>? body,
     bool allowCaptchaRefresh = true,
+    String? userAgent,
   }) async {
     var captcha = captchaToken;
     for (var attempt = 0; attempt < 2; attempt++) {
@@ -513,9 +518,12 @@ class XunleiApi {
           options: Options(
             method: method,
             headers: {
-              'User-Agent': webUa,
+              'User-Agent': userAgent ?? webUa,
               'X-Device-Id': deviceId,
               'X-Client-Version': '8.31.0.9726',
+              // 验证码盾令牌按 client_id 绑定：缺少该头时带 token 重试仍会被判
+              // captcha_invalid（client_id not match）。
+              'X-Client-Id': appClientId,
               'Content-Type': 'application/json',
               'Origin': webOrigin,
               'Referer': '$webOrigin/',
@@ -602,6 +610,8 @@ class XunleiApi {
       deviceId: deviceId,
       captchaToken: captchaToken,
       userId: userId,
+      // 匿名（游客）浏览分享同样要先过验证码盾：没有 token 时服务端直接回
+      // captcha_invalid（error_description「验证码无效」），因此游客也要允许重签。
       allowCaptchaRefresh: true,
     );
     switch (_str(data['share_status'])) {
@@ -808,6 +818,7 @@ class XunleiApi {
       url = _str((links['application/octet-stream'] as Map)['url']);
     }
     if (url.isEmpty) url = _str(data['web_content_link']);
+    if (url.isEmpty) url = _firstMediaUrl(data);
     if (url.isEmpty) throw const XunleiException('未获取到下载直链');
     return DownloadLink(
       fid: _str(data['id']),
@@ -816,6 +827,43 @@ class XunleiApi {
       size: _int(data['size']),
       cookie: '',
     );
+  }
+
+  /// 迅雷视频播放通道：官方对非会员限速普通下载直链，视频/播放链路不限速。
+  /// 文件详情里 `medias[].link.url` 即播放直链；普通文件在临时转存副本改名
+  /// 为 `.mp4` 后也会返回该字段，流量仍为原文件内容。
+  Future<String> getFileMediaUrl({
+    required String fileId,
+    required String accessToken,
+    required String deviceId,
+    required String captchaToken,
+    String userId = '',
+  }) async {
+    final data = await _panCall(
+      url: '$filesUrl/$fileId',
+      method: 'GET',
+      action: 'GET:/drive/v1/files/$fileId',
+      accessToken: accessToken,
+      deviceId: deviceId,
+      captchaToken: captchaToken,
+      userId: userId,
+      // 与 OpenList 迅雷驱动对齐：播放链路元数据用 App UA 请求。
+      userAgent: appUa,
+    );
+    return _firstMediaUrl(data);
+  }
+
+  static String _firstMediaUrl(Map<String, dynamic> data) {
+    final medias = data['medias'];
+    if (medias is! List) return '';
+    for (final item in medias) {
+      if (item is! Map) continue;
+      final link = item['link'];
+      if (link is! Map) continue;
+      final url = _str(link['url']);
+      if (url.isNotEmpty) return url;
+    }
+    return '';
   }
 
   Future<String> restoreShare({
@@ -1057,6 +1105,7 @@ class XunleiApi {
           headers: {
             'User-Agent': webUa,
             'X-Device-Id': device.deviceId,
+            'X-Client-Id': appClientId,
             'X-Client-Version': '8.31.0.9726',
             'Content-Type': 'application/json',
             'Origin': 'https://pan.xunlei.com',
