@@ -70,7 +70,17 @@ def patch_info_plist() -> None:
     ]
     info["ITSAppUsesNonExemptEncryption"] = False
     info["LSSupportsOpeningDocumentsInPlace"] = True
-    info["NSAppTransportSecurity"] = {"NSAllowsArbitraryLoads": True}
+    # 只放行云析公告/开发者服务（仍走 HTTP）与本机/WebView；其余原生请求强制 HTTPS。
+    info["NSAppTransportSecurity"] = {
+        "NSAllowsLocalNetworking": True,
+        "NSAllowsArbitraryLoadsInWebContent": True,
+        "NSExceptionDomains": {
+            "yunx.cyqawa.os.kg": {
+                "NSIncludesSubdomains": True,
+                "NSExceptionAllowsInsecureHTTPLoads": True,
+            },
+        },
+    }
     info["NSLocalNetworkUsageDescription"] = "用于把已下载的文件通过局域网发送到同一 Wi-Fi 下的电脑浏览器。"
     info["NSPhotoLibraryAddUsageDescription"] = "用于把下载的图片和视频保存到系统相册。"
     info["UIFileSharingEnabled"] = True

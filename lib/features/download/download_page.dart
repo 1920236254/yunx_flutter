@@ -7,10 +7,13 @@
  */
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../../app/navigation/app_top_bar.dart';
 import '../../app/navigation/main_tab.dart';
@@ -20,10 +23,13 @@ import '../../data/db/app_database.dart';
 import '../../data/download/download_models.dart';
 import '../../data/download/download_storage.dart';
 import '../../data/download/lan_share_server.dart';
+import '../../data/network/share_platform.dart';
 import '../../ui/download_live_stats.dart';
 import '../../ui/format.dart';
 import '../../ui/snackbar.dart';
 import '../../ui/wavy_progress.dart';
+import '../preview/preview_kind.dart';
+import '../preview/preview_page.dart';
 import 'download_controller.dart';
 import 'download_folder_card.dart';
 
@@ -204,7 +210,7 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
-class _TaskCard extends StatelessWidget {
+class _TaskCard extends StatefulWidget {
   const _TaskCard({
     required this.controller,
     required this.task,
@@ -214,6 +220,17 @@ class _TaskCard extends StatelessWidget {
   final DownloadController controller;
   final DownloadTaskRow task;
   final DownloadStats? stats;
+
+  @override
+  State<_TaskCard> createState() => _TaskCardState();
+}
+
+class _TaskCardState extends State<_TaskCard> {
+  bool _saving = false;
+
+  DownloadController get controller => widget.controller;
+  DownloadTaskRow get task => widget.task;
+  DownloadStats? get stats => widget.stats;
 
   bool get _isRunning =>
       task.status == DownloadStatus.downloading ||
@@ -306,20 +323,34 @@ class _TaskCard extends StatelessWidget {
     }
   }
 
-  Future<void> _openSavedFile(BuildContext context) async {
+  Future<void> _openSavedFile() async {
+    if (_saving) return;
+    setState(() => _saving = true);
+    DownloadOpenResult result;
     try {
-      await controller.open(task.id);
+      result = await controller.open(task.id);
     } catch (error) {
-      if (!context.mounted) return;
+      if (!mounted) return;
+      setState(() => _saving = false);
       showYunxSnackBar(context, _isIOS ? '保存到本地失败：$error' : '打开文件失败：$error');
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _saving = false);
+    if (!_isIOS) return;
+    if (result == DownloadOpenResult.saved) {
+      showYunxSnackBar(context, '已保存到所选文件夹');
+    } else if (result == DownloadOpenResult.cancelled) {
+      showYunxSnackBar(context, '已取消保存');
     }
   }
 
   void _onAction(BuildContext context) {
+    if (_saving) return;
     if (_isRunning) {
       unawaited(controller.pause(task.id));
     } else if (_isDone) {
-      unawaited(_openSavedFile(context));
+      unawaited(_openSavedFile());
     } else {
       unawaited(controller.resume(task.id));
     }
@@ -350,8 +381,8 @@ class _TaskCard extends StatelessWidget {
         alignment: Alignment.topCenter,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: _isDone ? () => unawaited(_openSavedFile(context)) : null,
-          onLongPress: () => _showTaskActions(context),
+          onTap: _isDone && !_saving ? () => unawaited(_openSavedFile()) : null,
+          onLongPress: _saving ? null : () => _showTaskActions(context),
           child: Card(
             elevation: 0,
             margin: EdgeInsets.zero,
@@ -416,12 +447,23 @@ class _TaskCard extends StatelessWidget {
                           tooltip: '安装',
                         ),
                       IconButton(
-                        onPressed: () => _onAction(context),
-                        icon: Icon(
-                          _actionIcon,
-                          color: _isFailed ? scheme.error : scheme.primary,
-                        ),
-                        tooltip: _actionTooltip,
+                        onPressed: _saving ? null : () => _onAction(context),
+                        icon: _saving
+                            ? SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: scheme.primary,
+                                ),
+                              )
+                            : Icon(
+                                _actionIcon,
+                                color: _isFailed
+                                    ? scheme.error
+                                    : scheme.primary,
+                              ),
+                        tooltip: _saving ? '保存中…' : _actionTooltip,
                       ),
                     ],
                   ),
@@ -478,14 +520,25 @@ class _TaskCard extends StatelessWidget {
                       ),
                       if (_isDone && _isIOS)
                         TextButton.icon(
-                          onPressed: () => unawaited(_openSavedFile(context)),
-                          icon: Icon(
-                            Icons.save_alt,
-                            size: 16,
-                            color: scheme.primary,
-                          ),
+                          onPressed: _saving
+                              ? null
+                              : () => unawaited(_openSavedFile()),
+                          icon: _saving
+                              ? SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: scheme.primary,
+                                  ),
+                                )
+                              : Icon(
+                                  Icons.save_alt,
+                                  size: 16,
+                                  color: scheme.primary,
+                                ),
                           label: Text(
-                            '保存到本地',
+                            _saving ? '保存中…' : '保存到本地',
                             style: TextStyle(color: scheme.primary),
                           ),
                           style: TextButton.styleFrom(
@@ -525,6 +578,7 @@ class _TaskCard extends StatelessWidget {
   }
 
   Future<void> _showTaskActions(BuildContext context) async {
+    final previewable = PreviewRules.canPreview(task.fileName);
     final action = await showModalBottomSheet<_TaskAction>(
       context: context,
       showDragHandle: true,
@@ -550,19 +604,26 @@ class _TaskCard extends StatelessWidget {
               Row(
                 children: [
                   _TaskActionButton(
+                    icon: Icons.info_outline,
+                    label: '详情',
+                    onTap: () =>
+                        Navigator.of(sheetContext).pop(_TaskAction.details),
+                  ),
+                  _TaskActionButton(
+                    icon: Icons.play_circle_outline,
+                    label: '在线预览',
+                    onTap: _isDone && previewable
+                        ? () =>
+                              Navigator.of(sheetContext).pop(_TaskAction.preview)
+                        : null,
+                  ),
+                  _TaskActionButton(
                     icon: Icons.share_outlined,
                     label: '分享',
                     onTap: _isDone
                         ? () =>
                               Navigator.of(sheetContext).pop(_TaskAction.share)
                         : null,
-                  ),
-                  _TaskActionButton(
-                    icon: Icons.delete_outline,
-                    label: '删除',
-                    color: scheme.error,
-                    onTap: () =>
-                        Navigator.of(sheetContext).pop(_TaskAction.delete),
                   ),
                   _TaskActionButton(
                     icon: Icons.computer_outlined,
@@ -573,6 +634,13 @@ class _TaskCard extends StatelessWidget {
                                   .pop(_TaskAction.sendToComputer)
                         : null,
                   ),
+                  _TaskActionButton(
+                    icon: Icons.delete_outline,
+                    label: '删除',
+                    color: scheme.error,
+                    onTap: () =>
+                        Navigator.of(sheetContext).pop(_TaskAction.delete),
+                  ),
                 ],
               ),
             ],
@@ -582,6 +650,10 @@ class _TaskCard extends StatelessWidget {
     );
     if (!context.mounted || action == null) return;
     switch (action) {
+      case _TaskAction.details:
+        await _showDetails(context);
+      case _TaskAction.preview:
+        await _preview(context);
       case _TaskAction.share:
         await _shareFile(context);
       case _TaskAction.delete:
@@ -589,6 +661,84 @@ class _TaskCard extends StatelessWidget {
       case _TaskAction.sendToComputer:
         await _sendToComputer(context);
     }
+  }
+
+  Future<void> _showDetails(BuildContext context) async {
+    DownloadTaskRow row;
+    try {
+      row = await controller.repository.byId(task.id) ?? task;
+    } catch (_) {
+      row = task;
+    }
+    if (!context.mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (_) => _TaskDetailsDialog(task: row),
+    );
+  }
+
+  Future<void> _preview(BuildContext context) async {
+    if (!PreviewRules.canPreview(task.fileName)) {
+      showYunxSnackBar(context, '该文件类型暂不支持在线预览');
+      return;
+    }
+    DownloadTaskRow row;
+    try {
+      row = await controller.repository.byId(task.id) ?? task;
+    } catch (_) {
+      row = task;
+    }
+    var localPath = '';
+    final rawUri = row.saveUri.trim();
+    if (rawUri.isNotEmpty && !rawUri.startsWith('content://')) {
+      var candidate = rawUri;
+      if (candidate.startsWith('file://')) {
+        try {
+          candidate = Uri.parse(candidate).toFilePath();
+        } catch (_) {
+          candidate = '';
+        }
+      }
+      if (candidate.isNotEmpty) {
+        try {
+          if (File(candidate).existsSync()) localPath = candidate;
+        } catch (_) {}
+      }
+    }
+    if (!context.mounted) return;
+    final url = row.finalUrl.trim().isNotEmpty
+        ? row.finalUrl.trim()
+        : row.url.trim();
+    if (localPath.isEmpty && url.isEmpty) {
+      showYunxSnackBar(context, '文件不存在或原始链接为空');
+      return;
+    }
+    final headers = localPath.isEmpty ? _decodeHeaders(row.headersJson) : const <String, String>{};
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => PreviewPage(
+          fileName: row.fileName,
+          url: url,
+          headers: headers,
+          isHls: row.engine == 'hls',
+          localPath: localPath,
+        ),
+      ),
+    );
+  }
+
+  static Map<String, String> _decodeHeaders(String raw) {
+    try {
+      final value = jsonDecode(raw);
+      if (value is Map) {
+        return {
+          for (final entry in value.entries)
+            if (entry.key is String && entry.value is String)
+              entry.key as String: entry.value as String,
+        };
+      }
+    } catch (_) {}
+    return const {};
   }
 
   Future<void> _shareFile(BuildContext context) async {
@@ -624,7 +774,12 @@ class _TaskCard extends StatelessWidget {
         fileName: name.isEmpty ? row.fileName : name,
       );
     } catch (error) {
-      if (context.mounted) showYunxSnackBar(context, '发送到电脑失败：$error');
+      if (context.mounted) {
+        showYunxSnackBar(
+          context,
+          error is DownloadException ? error.message : '发送到电脑失败：$error',
+        );
+      }
       return;
     }
     if (!context.mounted) {
@@ -633,13 +788,13 @@ class _TaskCard extends StatelessWidget {
     }
     await showDialog<void>(
       context: context,
-      builder: (_) => _SendToComputerDialog(url: url, fileName: task.fileName),
+      builder: (_) => SendToComputerDialog(url: url, fileName: task.fileName),
     );
     await server.stop();
   }
 }
 
-enum _TaskAction { share, delete, sendToComputer }
+enum _TaskAction { details, preview, share, delete, sendToComputer }
 
 class _TaskActionButton extends StatelessWidget {
   const _TaskActionButton({
@@ -698,17 +853,112 @@ class _TaskActionButton extends StatelessWidget {
   }
 }
 
-class _SendToComputerDialog extends StatefulWidget {
-  const _SendToComputerDialog({required this.url, required this.fileName});
+class _TaskDetailsDialog extends StatelessWidget {
+  const _TaskDetailsDialog({required this.task});
+
+  final DownloadTaskRow task;
+
+  String get _statusLabel => switch (task.status) {
+    DownloadStatus.queued => '等待中',
+    DownloadStatus.downloading => '下载中',
+    DownloadStatus.paused => '已暂停',
+    DownloadStatus.completed => '已完成',
+    DownloadStatus.failed => '下载失败',
+    _ => '未知状态',
+  };
+
+  String get _platformLabel {
+    final raw = task.platform.trim();
+    if (raw.isEmpty) return '直接链接';
+    for (final platform in SharePlatform.values) {
+      if (platform.name == raw) return platform.displayName;
+    }
+    return raw;
+  }
+
+  String get _sizeLabel {
+    final total = task.totalSize > 0 ? task.totalSize : task.downloadedSize;
+    return formatBytes(total);
+  }
+
+  String get _elapsedLabel {
+    if (task.completedAt <= 0 || task.createTime <= 0) return '—';
+    if (task.completedAt < task.createTime) return '—';
+    return formatRemain(task.completedAt - task.createTime);
+  }
+
+  String get _speedLabel =>
+      task.avgSpeed > 0 ? formatSpeed(task.avgSpeed) : '—';
+
+  String get _savePath =>
+      task.saveUri.trim().isEmpty ? '尚未保存到本地' : task.saveUri.trim();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final rows = <(String, String)>[
+      ('文件名', task.fileName),
+      ('状态', _statusLabel),
+      ('大小', _sizeLabel),
+      ('保存路径', _savePath),
+      ('下载耗时', _elapsedLabel),
+      ('平均速度', _speedLabel),
+      ('来源平台', _platformLabel),
+      ('原始链接', task.url.trim().isEmpty ? '—' : task.url.trim()),
+    ];
+    return AlertDialog(
+      title: const Text('任务详情'),
+      content: SizedBox(
+        width: double.maxFinite,
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final row in rows) ...[
+                Text(
+                  row.$1,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                SelectableText(
+                  row.$2,
+                  style: theme.textTheme.bodyMedium,
+                ),
+                const SizedBox(height: 12),
+              ],
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('关闭'),
+        ),
+      ],
+    );
+  }
+}
+
+class SendToComputerDialog extends StatefulWidget {
+  const SendToComputerDialog({
+    super.key,
+    required this.url,
+    required this.fileName,
+  });
 
   final String url;
   final String fileName;
 
   @override
-  State<_SendToComputerDialog> createState() => _SendToComputerDialogState();
+  State<SendToComputerDialog> createState() => _SendToComputerDialogState();
 }
 
-class _SendToComputerDialogState extends State<_SendToComputerDialog> {
+class _SendToComputerDialogState extends State<SendToComputerDialog> {
   bool _copied = false;
 
   @override
@@ -735,6 +985,36 @@ class _SendToComputerDialogState extends State<_SendToComputerDialog> {
                 widget.url,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   fontFamily: 'monospace',
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Center(
+              child: Container(
+                padding: const EdgeInsets.all(4),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: SizedBox(
+                  width: 180,
+                  height: 180,
+                  child: QrImageView(
+                    data: widget.url,
+                    size: 180,
+                    padding: const EdgeInsets.all(8),
+                    backgroundColor: Colors.white,
+                    semanticsLabel: '发送到电脑二维码',
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Center(
+              child: Text(
+                '也可用电脑扫码打开',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
                 ),
               ),
             ),

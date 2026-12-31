@@ -18,6 +18,11 @@ import 'download_path_policy.dart';
 
 enum ApkInstallResult { opened, permissionRequired, notFound, failed }
 
+/// 打开/导出本地文件的结果。
+///
+/// iOS 导出到「文件」App 需要区分用户保存成功与取消选择，用于页面反馈提示。
+enum DownloadOpenResult { opened, saved, cancelled }
+
 /// 下载文件落盘。
 ///
 /// Android 走 MediaStore / SAF；Windows / macOS 直接落到本地文件系统
@@ -148,7 +153,7 @@ class DownloadStorage {
     } catch (_) {}
   }
 
-  Future<void> open({
+  Future<DownloadOpenResult> open({
     String uri = '',
     String path = '',
     String mimeType = '',
@@ -159,11 +164,15 @@ class DownloadStorage {
       if (target == null) {
         throw const DownloadException('文件路径为空');
       }
-      await _channel.invokeMethod<void>('openFile', {
+      final result = await _channel.invokeMethod<String>('openFile', {
         'path': target,
         'mimeType': mimeType,
       });
-      return;
+      return switch (result) {
+        'saved' => DownloadOpenResult.saved,
+        'cancelled' => DownloadOpenResult.cancelled,
+        _ => DownloadOpenResult.opened,
+      };
     }
     if (usesLocalFiles) {
       final target = _localPath(uri.isNotEmpty ? uri : path);
@@ -172,13 +181,14 @@ class DownloadStorage {
           target,
         ], mode: ProcessStartMode.detached);
       }
-      return;
+      return DownloadOpenResult.opened;
     }
     await _channel.invokeMethod<void>('openFile', {
       'uri': uri,
       'path': path,
       'mimeType': mimeType,
     });
+    return DownloadOpenResult.opened;
   }
 
   /// 调起系统分享面板（iOS/Android），桌面端在文件管理器中定位文件。

@@ -7,6 +7,8 @@
  */
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
@@ -21,6 +23,9 @@ import '../player/media_player_view.dart';
 import 'preview_kind.dart';
 
 /// 在线预览：图片/文本直接渲染，视频/音频用内置播放器播放。
+///
+/// `localPath` 非空时直接预览已下载到本机的文件（图片、文本、视频、音频），
+/// 无网络直链或直链已过期时也能查看。
 class PreviewPage extends StatefulWidget {
   const PreviewPage({
     super.key,
@@ -28,6 +33,7 @@ class PreviewPage extends StatefulWidget {
     required this.url,
     this.headers = const {},
     this.isHls = false,
+    this.localPath = '',
     this.playerBuilder,
   });
 
@@ -37,6 +43,9 @@ class PreviewPage extends StatefulWidget {
 
   /// UC 等平台的转码流地址不一定带 `.m3u8` 后缀。
   final bool isHls;
+
+  /// 本地文件绝对路径；非空时优先使用本地文件预览。
+  final String localPath;
 
   /// 测试注入假播放器，避免加载 native media_kit。
   final MediaPlayerBuilder? playerBuilder;
@@ -67,7 +76,11 @@ class _PreviewPageState extends State<PreviewPage> {
 
   Future<void> _load() async {
     if (_kind != PreviewKind.text) {
-      setState(() => _loading = false);
+      if (mounted) setState(() => _loading = false);
+      return;
+    }
+    if (widget.localPath.isNotEmpty) {
+      _loadLocalText();
       return;
     }
     try {
@@ -100,6 +113,35 @@ class _PreviewPageState extends State<PreviewPage> {
     }
   }
 
+  void _loadLocalText() {
+    try {
+      const limit = 2 * 1024 * 1024;
+      final file = File(widget.localPath);
+      final length = file.lengthSync();
+      final toRead = length > limit ? limit : length;
+      final raf = file.openSync();
+      final List<int> bytes;
+      try {
+        bytes = raf.readSync(toRead);
+      } finally {
+        raf.closeSync();
+      }
+      var text = utf8.decode(bytes, allowMalformed: true);
+      if (length > limit) {
+        text = '$text\n\n…（文件过大，仅显示前 2MB）';
+      }
+      setState(() {
+        _text = text;
+        _loading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _error = e.toString();
+        _loading = false;
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final kind = _kind;
@@ -118,7 +160,9 @@ class _PreviewPageState extends State<PreviewPage> {
         backgroundColor: dark ? Colors.black : null,
         foregroundColor: dark ? Colors.white : null,
         surfaceTintColor: dark ? Colors.transparent : null,
-        actions: kind == PreviewKind.video || kind == PreviewKind.audio
+        actions:
+            (kind == PreviewKind.video || kind == PreviewKind.audio) &&
+                widget.localPath.isEmpty
             ? [_mediaMenu()]
             : null,
       ),
@@ -169,36 +213,43 @@ class _PreviewPageState extends State<PreviewPage> {
   }
 
   Widget _player(PreviewKind kind) {
+    final local = widget.localPath.isNotEmpty;
     final source = MediaPlaybackSource(
-      url: widget.url,
+      url: local ? Uri.file(widget.localPath).toString() : widget.url,
       kind: kind == PreviewKind.audio
           ? MediaPlaybackKind.audio
           : MediaPlaybackKind.video,
       title: widget.fileName,
-      headers: widget.headers,
-      isHls: widget.isHls,
+      headers: local ? const {} : widget.headers,
+      isHls: local ? false : widget.isHls,
     );
     final builder = widget.playerBuilder ?? defaultMediaPlayerBuilder;
     return builder(source, autoPlay: true);
   }
 
   Widget _image() {
+    final error = const _ErrorView(message: '图片加载失败');
+    final child = widget.localPath.isNotEmpty
+        ? Image.file(
+            File(widget.localPath),
+            fit: BoxFit.contain,
+            errorBuilder: (_, _, _) => error,
+          )
+        : Image.network(
+            widget.url,
+            headers: widget.headers,
+            fit: BoxFit.contain,
+            loadingBuilder: (context, child, progress) {
+              if (progress == null) return child;
+              return const Center(child: CircularProgressIndicator());
+            },
+            errorBuilder: (_, _, _) =>
+                const _ErrorView(message: '图片加载失败，可能直链已过期'),
+          );
     return InteractiveViewer(
       minScale: 0.5,
       maxScale: 5,
-      child: Center(
-        child: Image.network(
-          widget.url,
-          headers: widget.headers,
-          fit: BoxFit.contain,
-          loadingBuilder: (context, child, progress) {
-            if (progress == null) return child;
-            return const Center(child: CircularProgressIndicator());
-          },
-          errorBuilder: (_, _, _) =>
-              const _ErrorView(message: '图片加载失败，可能直链已过期'),
-        ),
-      ),
+      child: Center(child: child),
     );
   }
 

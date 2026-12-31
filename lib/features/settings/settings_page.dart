@@ -107,7 +107,12 @@ class _SettingsPageState extends State<SettingsPage> {
           subtitle: desktop ? '主题色与深色模式' : '主题色、动态色彩与深色模式',
           openPage: (context, close) => ThemePage(onClose: close),
         ),
-        _Item(icon: Icons.translate, title: '语言', subtitle: '界面语言：简体中文'),
+        if (!ios)
+          _Item(
+            icon: Icons.translate,
+            title: '语言',
+            subtitle: '界面语言：简体中文',
+          ),
       ]),
       _Group('通用', [
         _Item(
@@ -132,7 +137,7 @@ class _SettingsPageState extends State<SettingsPage> {
               ? null
               : (v) => unawaited(settings.setClipboardSuggestEnabled(v)),
         ),
-        if (!desktop) ...[
+        if (AppPlatform.isAndroid) ...[
           _Item(icon: Icons.system_update_alt, title: '检查更新'),
           _Item(icon: Icons.wifi_outlined, title: '网络与更新'),
         ],

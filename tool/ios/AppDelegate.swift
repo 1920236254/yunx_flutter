@@ -37,7 +37,8 @@ import WebKit
 ///
 /// 其余通道（download_service、permissions、legacy_crypto、auth_backup 等）
 /// Dart 侧已有降级处理，这里不注册。
-final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLifeCycleDelegate {
+final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate,
+  FlutterSceneLifeCycleDelegate {
   static var shared: YunxIOSBridge?
   private static let downloadFolderBookmarkKey = "yunx.ios.download_folder_bookmark"
 
@@ -381,8 +382,17 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLifeC
     )
     picker.delegate = self
     picker.allowsMultipleSelection = false
+    picker.presentationController?.delegate = self
     pickDirectoryResult = result
-    host.present(picker, animated: true)
+    host.present(picker, animated: true) { [weak self] in
+      DispatchQueue.main.async {
+        guard let self, let pending = self.pickDirectoryResult else { return }
+        if host.presentedViewController == nil {
+          self.pickDirectoryResult = nil
+          pending(FlutterError(code: "present_failed", message: "目录选择器展示失败", details: nil))
+        }
+      }
+    }
   }
 
   private func handleExportFile(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -408,8 +418,17 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLifeC
     }
     let picker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
     picker.delegate = self
+    picker.presentationController?.delegate = self
     exportResult = result
-    host.present(picker, animated: true)
+    host.present(picker, animated: true) { [weak self] in
+      DispatchQueue.main.async {
+        guard let self, let pending = self.exportResult else { return }
+        if host.presentedViewController == nil {
+          self.exportResult = nil
+          pending(FlutterError(code: "present_failed", message: "文件选择器展示失败", details: nil))
+        }
+      }
+    }
   }
 
   private func handleShareFile(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -445,6 +464,7 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLifeC
       popover.permittedArrowDirections = []
     }
     shareResult = result
+    sheet.presentationController?.delegate = self
     sheet.completionWithItemsHandler = { [weak self] _, _, _, _ in
       DispatchQueue.main.async {
         guard let self, let pending = self.shareResult else { return }
@@ -452,7 +472,33 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLifeC
         pending(nil)
       }
     }
-    host.present(sheet, animated: true)
+    host.present(sheet, animated: true) { [weak self] in
+      DispatchQueue.main.async {
+        guard let self, let pending = self.shareResult else { return }
+        if host.presentedViewController == nil {
+          self.shareResult = nil
+          pending(FlutterError(code: "present_failed", message: "分享面板展示失败", details: nil))
+        }
+      }
+    }
+  }
+
+  func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self else { return }
+      if let pending = self.shareResult {
+        self.shareResult = nil
+        pending(nil)
+      }
+      if let pending = self.exportResult {
+        self.exportResult = nil
+        pending("cancelled")
+      }
+      if let pending = self.pickDirectoryResult {
+        self.pickDirectoryResult = nil
+        pending(nil)
+      }
+    }
   }
 
   private func topViewController() -> UIViewController? {
@@ -540,7 +586,7 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLifeC
     }
     if let result = exportResult {
       exportResult = nil
-      result(nil)
+      result("saved")
     }
   }
 
@@ -551,7 +597,7 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLifeC
     }
     if let result = exportResult {
       exportResult = nil
-      result(nil)
+      result("cancelled")
     }
   }
 }

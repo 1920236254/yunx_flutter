@@ -35,14 +35,15 @@ class LanShareServer {
     if (!await file.exists()) {
       throw const DownloadException('文件不存在');
     }
+    final host = bindAddress != null ? bindAddress!.address : await _localAddress();
+    if (host == null) {
+      throw const DownloadException('未连接到局域网，请先连接 Wi-Fi 后再发送到电脑');
+    }
     final server = await HttpServer.bind(
       bindAddress ?? InternetAddress.anyIPv4,
       0,
       shared: true,
     );
-    final host = bindAddress != null
-        ? server.address.address
-        : (await _localAddress() ?? '127.0.0.1');
     final safeName = fileName.trim().isEmpty
         ? file.uri.pathSegments.last
         : fileName.trim();
@@ -98,12 +99,24 @@ class LanShareServer {
     }
     try {
       final length = await file.length();
+      ({int start, int end})? range;
+      try {
+        range = _parseRange(request.headers.value(HttpHeaders.rangeHeader), length);
+      } on FormatException {
+        request.response.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        request.response.headers.set(HttpHeaders.contentRangeHeader, 'bytes */$length');
+        await request.response.close();
+        return;
+      }
       // HTTP 头按 Latin-1 编码：filename 放 ASCII 兜底名，中文名放在 filename*。
       final asciiName = fileName
           .replaceAll(RegExp(r'[^\x20-\x7E]'), '_')
           .replaceAll(RegExp(r'["\\\r\n]'), '_');
       final encoded = Uri.encodeComponent(fileName);
-      request.response.statusCode = HttpStatus.ok;
+      final start = range?.start ?? 0;
+      final end = range?.end ?? (length > 0 ? length - 1 : -1);
+      final contentLength = range == null ? length : range.end - range.start + 1;
+      request.response.statusCode = range == null ? HttpStatus.ok : HttpStatus.partialContent;
       request.response.headers.set(
         HttpHeaders.contentTypeHeader,
         lookupMimeType(fileName) ?? 'application/octet-stream',
@@ -112,10 +125,21 @@ class LanShareServer {
         'content-disposition',
         'attachment; filename="$asciiName"; filename*=UTF-8\'\'$encoded',
       );
-      request.response.headers.set(HttpHeaders.contentLengthHeader, length);
+      request.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
+      request.response.headers.set(HttpHeaders.contentLengthHeader, contentLength);
       request.response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
-      if (request.method == 'GET') {
-        await request.response.addStream(file.openRead());
+      if (range != null) {
+        request.response.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes ${range.start}-${range.end}/$length',
+        );
+      }
+      if (request.method == 'GET' && contentLength > 0) {
+        if (range == null) {
+          await request.response.addStream(file.openRead());
+        } else {
+          await request.response.addStream(file.openRead(start, end + 1));
+        }
       }
       await request.response.close();
     } catch (_) {
@@ -123,6 +147,42 @@ class LanShareServer {
         await request.response.close();
       } catch (_) {}
     }
+  }
+
+  /// 解析单个 `Range: bytes=start-end` 请求；返回 null 表示按完整文件响应。
+  ///
+  /// 多段 Range 按 RFC 允许降级为 200 完整响应；越界或格式错误抛 [FormatException]，
+  /// 由调用方返回 416 并附带 `Content-Range: bytes */总长度`。
+  static ({int start, int end})? _parseRange(String? header, int total) {
+    final raw = header?.trim() ?? '';
+    if (raw.isEmpty) return null;
+    if (!raw.toLowerCase().startsWith('bytes=')) return null;
+    final spec = raw.substring(6).trim();
+    if (spec.isEmpty || spec.contains(',')) return null;
+    final dash = spec.indexOf('-');
+    if (dash < 0) throw const FormatException('invalid range');
+    final startRaw = spec.substring(0, dash).trim();
+    final endRaw = spec.substring(dash + 1).trim();
+    if (total <= 0) throw const FormatException('empty file');
+    if (startRaw.isEmpty) {
+      final suffix = int.tryParse(endRaw);
+      if (suffix == null || suffix <= 0) throw const FormatException('invalid suffix');
+      final start = suffix >= total ? 0 : total - suffix;
+      return (start: start, end: total - 1);
+    }
+    final start = int.tryParse(startRaw);
+    if (start == null || start < 0 || start >= total) {
+      throw const FormatException('range out of bounds');
+    }
+    final int end;
+    if (endRaw.isEmpty) {
+      end = total - 1;
+    } else {
+      final parsed = int.tryParse(endRaw);
+      if (parsed == null || parsed < start) throw const FormatException('invalid end');
+      end = parsed >= total ? total - 1 : parsed;
+    }
+    return (start: start, end: end);
   }
 
   Future<String?> _localAddress() async {
@@ -139,8 +199,19 @@ class LanShareServer {
             name == 'en0' ||
             name == 'en1' ||
             name.startsWith('wlan') ||
-            name.startsWith('wi-fi');
+            name.startsWith('wi-fi') ||
+            name.startsWith('wifi');
+        final isCellularOrVpn =
+            name.startsWith('pdp_ip') ||
+            name.startsWith('rmnet') ||
+            name.startsWith('ccmni') ||
+            name.startsWith('wwan') ||
+            name.startsWith('tun') ||
+            name.startsWith('utun') ||
+            name.startsWith('ipsec');
+        if (isCellularOrVpn) continue;
         for (final address in interface.addresses) {
+          if (address.isLoopback) continue;
           (isWifi ? preferred : others).add(address);
         }
       }

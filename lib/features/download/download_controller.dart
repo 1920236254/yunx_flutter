@@ -359,10 +359,12 @@ class DownloadController extends ChangeNotifier {
     }
   }
 
-  Future<void> open(int id) async {
+  Future<DownloadOpenResult> open(int id) async {
     final row = await repository.byId(id);
-    if (row == null || row.saveUri.isEmpty) return;
-    await storage.open(uri: row.saveUri, mimeType: row.mimeType);
+    if (row == null || row.saveUri.isEmpty) {
+      return DownloadOpenResult.opened;
+    }
+    return storage.open(uri: row.saveUri, mimeType: row.mimeType);
   }
 
   Future<ApkInstallResult> installApk(int id) async {
