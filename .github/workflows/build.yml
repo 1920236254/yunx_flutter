@@ -14,6 +14,10 @@ on:
         required: false
         default: false
         type: boolean
+  push:
+    branches: [flutter]
+  pull_request:
+    branches: [flutter]
 
 permissions:
   contents: write
@@ -48,6 +52,8 @@ jobs:
   prepare:
     name: 准备 Release
     needs: quality
+    # push / pull_request 只跑 quality；完整构建与发布走手动触发。
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
@@ -259,9 +265,80 @@ jobs:
   ios:
     name: iOS 未签名 IPA
     needs: [quality, prepare]
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Checkout Gopeed 源码
+        uses: actions/checkout@v4
+        with:
+          repository: GopeedLab/gopeed
+          ref: main
+          path: gopeed-src
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'gopeed-src/go.mod'
+          cache-dependency-path: 'gopeed-src/go.sum'
+
+      - name: 写入云析 iOS 专用 Gopeed 绑定
+        run: |
+          set -euo pipefail
+          mkdir -p gopeed-src/bind/yunxios
+          cat > gopeed-src/bind/yunxios/main.go <<'GO'
+          package libgopeed
+
+          import (
+          	"encoding/json"
+          	"errors"
+
+          	"github.com/GopeedLab/gopeed/pkg/rest"
+          	"github.com/GopeedLab/gopeed/pkg/rest/model"
+          )
+
+          func Start(cfg string) (int, error) {
+          	var config model.StartConfig
+          	if err := json.Unmarshal([]byte(cfg), &config); err != nil {
+          		return 0, err
+          	}
+          	config.ProductionMode = true
+          	config.NativeMode = false
+          	port, err := rest.Start(&config)
+          	if err != nil {
+          		return 0, err
+          	}
+          	if port <= 0 {
+          		return 0, errors.New("gopeed: API server did not start (port 0)")
+          	}
+          	return port, nil
+          }
+
+          func Stop() {
+          	rest.Stop()
+          }
+          GO
+          gofmt -l gopeed-src/bind/yunxios/main.go || true
+
+      - name: 安装 gomobile
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+
+      - name: 构建 Gopeed iOS xcframework（云析定制）
+        working-directory: gopeed-src
+        run: |
+          set -euo pipefail
+          gomobile init
+          go get golang.org/x/mobile/bind
+          gomobile bind \
+            -tags nosqlite \
+            -ldflags="-w -s -checklinkname=0" \
+            -target=ios \
+            -o "$RUNNER_TEMP/Gopeed.xcframework" \
+            github.com/GopeedLab/gopeed/bind/yunxios
+          ls -la "$RUNNER_TEMP/Gopeed.xcframework/ios-arm64/Gopeed.framework"
 
       - uses: subosito/flutter-action@v2
         with:
@@ -279,6 +356,13 @@ jobs:
           flutter create --platforms=ios --org com.yunx --project-name yunx .
           rm -f test/widget_test.dart yunx.iml flutter_*.log
           python3 tool/ios/apply_ios_patches.py
+
+      - name: 安装 Gopeed 内核到 iOS 工程
+        run: |
+          set -euo pipefail
+          mkdir -p ios/Frameworks
+          rm -rf ios/Frameworks/Gopeed.xcframework
+          cp -R "$RUNNER_TEMP/Gopeed.xcframework" ios/Frameworks/Gopeed.xcframework
 
       # 仓库里不提交二进制图标，用构建脚本从 assets/icon/app_icon.png 重新生成。
       - name: 生成 iOS 应用图标
