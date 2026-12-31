@@ -9,7 +9,13 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yunx/data/auth/account_repository.dart';
 import 'package:yunx/data/download/download_headers.dart';
+import 'package:yunx/data/network/baidu_api.dart';
+import 'package:yunx/data/network/c139_api.dart';
+import 'package:yunx/data/network/guangya_api.dart';
+import 'package:yunx/data/network/ilanzou_api.dart';
 import 'package:yunx/data/network/lanzou_api.dart';
+import 'package:yunx/data/network/pan115_api.dart';
+import 'package:yunx/data/network/pan123_api.dart';
 import 'package:yunx/data/network/quark_constants.dart';
 import 'package:yunx/data/network/quark_models.dart';
 import 'package:yunx/data/network/share_platform.dart';
@@ -90,6 +96,81 @@ void main() {
       link: _link(''),
     );
     expect(headers['User-Agent'], XunleiApi.downloadUa);
+  });
+
+  test('百度与 139 下载头携带各自账号 Cookie/UA', () {
+    final baidu = buildDownloadHeaders(
+      platform: SharePlatform.baidu,
+      account: _account('BDUSS=1'),
+      link: _link(''),
+    );
+    expect(baidu['Cookie'], 'BDUSS=1');
+    expect(baidu['User-Agent'], BaiduApi.uaNetdisk);
+
+    final c139 = buildDownloadHeaders(
+      platform: SharePlatform.c139,
+      account: _account('139-cookie'),
+      link: _link(''),
+    );
+    expect(c139['User-Agent'], C139Api.pcUa);
+    expect(c139.containsKey('Cookie'), isFalse);
+  });
+
+  test('115 合并账号与直链 Cookie，123/光鸭/蓝奏优享使用网页下载头', () {
+    final pan115 = buildDownloadHeaders(
+      platform: SharePlatform.pan115,
+      account: _account('UID=1'),
+      link: _link('CDN=2'),
+    );
+    expect(pan115['Cookie'], 'UID=1; CDN=2');
+    expect(pan115['User-Agent'], Pan115Api.clientUa);
+    expect(pan115['Referer'], Pan115Api.downloadReferer);
+
+    final pan123 = buildDownloadHeaders(
+      platform: SharePlatform.pan123,
+      link: _link(''),
+    );
+    expect(pan123['User-Agent'], Pan123Api.webUserAgent);
+    expect(pan123['Referer'], Pan123Api.downloadReferer);
+
+    final guangya = buildDownloadHeaders(
+      platform: SharePlatform.guangya,
+      link: _link(''),
+    );
+    expect(guangya['User-Agent'], GuangYaApi.webUserAgent);
+    expect(guangya['Referer'], '${GuangYaApi.webSite}/');
+
+    final ilanzou = buildDownloadHeaders(
+      platform: SharePlatform.ilanzou,
+      link: _link(''),
+    );
+    expect(ilanzou['User-Agent'], ILanzouApi.webUa);
+    expect(ilanzou['Referer'], '${ILanzouApi.webSite}/');
+    expect(ilanzou['Origin'], ILanzouApi.webSite);
+  });
+
+  test('蓝奏下载头 Referer 跟随直链域名', () {
+    final headers = buildDownloadHeaders(
+      platform: SharePlatform.lanzou,
+      link: DownloadLink(
+        fid: 'fid',
+        fileName: 'a.zip',
+        url: 'https://abc.lanzoui.com/file/1',
+        size: 1,
+        cookie: '',
+      ),
+    );
+    expect(headers['Referer'], 'https://abc.lanzoui.com/');
+    expect(headers['Cookie'], LanzouApi.downloadCookie);
+  });
+
+  test('夸克游客 Cookie 回退到直链捕获的 __pugs', () {
+    final headers = buildDownloadHeaders(
+      platform: SharePlatform.quark,
+      link: _link('__pugs=GUEST'),
+    );
+    expect(headers['Cookie'], '__pugs=GUEST');
+    expect(headers['User-Agent'], QuarkConstants.apiUserAgent);
   });
 
   test('下载请求头直接复用预览头构造器', () {
