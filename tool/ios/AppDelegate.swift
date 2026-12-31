@@ -175,7 +175,7 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, FlutterSceneLifeC
   func scene(
     _ scene: UIScene,
     willConnectTo session: UISceneSession,
-    options connectionOptions: UISceneConnectionOptions?
+    options connectionOptions: UIScene.ConnectionOptions?
   ) -> Bool {
     var handled = false
     for context in connectionOptions?.urlContexts ?? [] where handleIncomingURL(context.url) {
