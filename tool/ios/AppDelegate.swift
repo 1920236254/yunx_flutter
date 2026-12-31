@@ -3,6 +3,7 @@ import Flutter
 import Photos
 import UIKit
 import UniformTypeIdentifiers
+import UserNotifications
 import WebKit
 
 @main
@@ -34,13 +35,15 @@ import WebKit
 /// - `yunx/gopeed`：start / stop（调用 Gopeed.xcframework 里的 Go 内核）
 /// - `yunx/deep_links`：ready / open（接收 `yunx://resolve?url=...&pwd=...` 唤起）
 /// - `yunx/background_keepalive`：setActive（下载期间进入后台/锁屏时用静音音频保活）
+/// - `yunx/download_service`：start / update / stop（下载期间在系统通知中心展示/刷新进度）
 ///
-/// 其余通道（download_service、permissions、legacy_crypto、auth_backup 等）
+/// 其余通道（permissions、legacy_crypto、auth_backup 等）
 /// Dart 侧已有降级处理，这里不注册。
 final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate,
-  FlutterSceneLifeCycleDelegate {
+  FlutterSceneLifeCycleDelegate, UNUserNotificationCenterDelegate {
   static var shared: YunxIOSBridge?
   private static let downloadFolderBookmarkKey = "yunx.ios.download_folder_bookmark"
+  private static let downloadNotificationIdentifier = "yunx.download.progress"
 
   private let systemChannel: FlutterMethodChannel
   private let cookieChannel: FlutterMethodChannel
@@ -48,6 +51,7 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, UIAdaptivePresent
   private let gopeedChannel: FlutterMethodChannel
   private let deepLinksChannel: FlutterMethodChannel
   private let backgroundChannel: FlutterMethodChannel
+  private let downloadServiceChannel: FlutterMethodChannel
   private var pickDirectoryResult: FlutterResult?
   private var exportResult: FlutterResult?
   private var shareResult: FlutterResult?
@@ -55,12 +59,18 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, UIAdaptivePresent
   private var scopedFolderActive = false
   private var deepLinksReady = false
   private var pendingDeepLinks: [[String: Any]] = []
+  private var downloadNotificationAuthorized = false
+  private var downloadNotificationDenied = false
+  private var downloadNotificationRequestInFlight = false
+  private var downloadNotificationPayload: [String: Any]?
+  private var lastDownloadNotificationAt = Date.distantPast
 
   static func register(with registrar: FlutterPluginRegistrar) {
     let bridge = YunxIOSBridge(messenger: registrar.messenger())
     shared = bridge
     // 提前初始化后台保活监听（锁屏/后台通知、音频中断恢复）。
     _ = BackgroundKeepAlive.shared
+    UNUserNotificationCenter.current().delegate = bridge
     if #available(iOS 13.0, *) {
       // Flutter 3.35+ 默认走 UIScene 生命周期，URL 回调由场景代理转发给插件。
       registrar.addSceneDelegate(bridge)
@@ -75,6 +85,10 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, UIAdaptivePresent
     deepLinksChannel = FlutterMethodChannel(name: "yunx/deep_links", binaryMessenger: messenger)
     backgroundChannel = FlutterMethodChannel(
       name: "yunx/background_keepalive",
+      binaryMessenger: messenger
+    )
+    downloadServiceChannel = FlutterMethodChannel(
+      name: "yunx/download_service",
       binaryMessenger: messenger
     )
     super.init()
@@ -97,7 +111,143 @@ final class YunxIOSBridge: NSObject, UIDocumentPickerDelegate, UIAdaptivePresent
     backgroundChannel.setMethodCallHandler { [weak self] call, result in
       self?.handleBackgroundKeepAlive(call, result: result)
     }
+    downloadServiceChannel.setMethodCallHandler { [weak self] call, result in
+      self?.handleDownloadService(call, result: result)
+    }
     restoreScopedFolderAccess()
+  }
+
+  // MARK: - yunx/download_service
+
+  private func handleDownloadService(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    switch call.method {
+    case "start":
+      downloadNotificationDenied = false
+      ensureDownloadNotificationAuthorization { [weak self] granted in
+        guard let self, granted, let payload = self.downloadNotificationPayload else { return }
+        self.postDownloadNotification(payload, force: true)
+      }
+      result(nil)
+    case "update":
+      if let args = call.arguments as? [String: Any] {
+        downloadNotificationPayload = args
+        ensureDownloadNotificationAuthorization { [weak self] granted in
+          guard let self, granted, let payload = self.downloadNotificationPayload else { return }
+          self.postDownloadNotification(payload, force: false)
+        }
+      }
+      result(nil)
+    case "stop":
+      downloadNotificationPayload = nil
+      lastDownloadNotificationAt = .distantPast
+      let center = UNUserNotificationCenter.current()
+      center.removePendingNotificationRequests(withIdentifiers: [Self.downloadNotificationIdentifier])
+      center.removeDeliveredNotifications(withIdentifiers: [Self.downloadNotificationIdentifier])
+      result(nil)
+    default:
+      result(FlutterMethodNotImplemented)
+    }
+  }
+
+  /// 首次下载时请求通知权限；已授权直接复用，拒绝后本次运行不再重复弹窗。
+  private func ensureDownloadNotificationAuthorization(_ completion: @escaping (Bool) -> Void) {
+    if downloadNotificationAuthorized {
+      completion(true)
+      return
+    }
+    if downloadNotificationDenied || downloadNotificationRequestInFlight { return }
+    downloadNotificationRequestInFlight = true
+    let center = UNUserNotificationCenter.current()
+    center.getNotificationSettings { [weak self] settings in
+      guard let self else { return }
+      switch settings.authorizationStatus {
+      case .authorized, .provisional:
+        DispatchQueue.main.async {
+          self.downloadNotificationRequestInFlight = false
+          self.downloadNotificationAuthorized = true
+          completion(true)
+        }
+      case .denied:
+        DispatchQueue.main.async {
+          self.downloadNotificationRequestInFlight = false
+          self.downloadNotificationDenied = true
+          completion(false)
+        }
+      case .notDetermined:
+        center.requestAuthorization(options: [.alert, .sound]) { [weak self] granted, _ in
+          guard let self else { return }
+          DispatchQueue.main.async {
+            self.downloadNotificationRequestInFlight = false
+            self.downloadNotificationAuthorized = granted
+            self.downloadNotificationDenied = !granted
+            completion(granted)
+          }
+        }
+      @unknown default:
+        DispatchQueue.main.async {
+          self.downloadNotificationRequestInFlight = false
+          self.downloadNotificationDenied = true
+          completion(false)
+        }
+      }
+    }
+  }
+
+  private func postDownloadNotification(_ args: [String: Any], force: Bool) {
+    let now = Date()
+    let progress = max(0, min(100, args["progress"] as? Int ?? 0))
+    // Dart 侧每秒回调一次，这里限制到约 1.5 秒刷新一次，避免通知中心频繁重建。
+    if !force && progress < 100 && now.timeIntervalSince(lastDownloadNotificationAt) < 1.5 {
+      return
+    }
+    lastDownloadNotificationAt = now
+    let rawTitle = (args["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let detail = (args["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let content = UNMutableNotificationContent()
+    content.title = rawTitle.isEmpty ? "正在下载" : rawTitle
+    content.subtitle = "云析 · 正在下载"
+    content.body = Self.downloadNotificationBody(progress: progress, detail: detail)
+    content.sound = nil
+    content.threadIdentifier = "yunx.download"
+    if #available(iOS 15.0, *) {
+      content.interruptionLevel = .passive
+    }
+    let request = UNNotificationRequest(
+      identifier: Self.downloadNotificationIdentifier,
+      content: content,
+      trigger: nil
+    )
+    let center = UNUserNotificationCenter.current()
+    // iOS 本地通知没有原地更新已送达通知的接口：先移除同 ID 的旧通知再添加，保持通知中心只有一条进度。
+    center.removeDeliveredNotifications(withIdentifiers: [Self.downloadNotificationIdentifier])
+    center.add(request)
+  }
+
+  private static func downloadNotificationBody(progress: Int, detail: String) -> String {
+    let clamped = max(0, min(100, progress))
+    let filled = Int((Double(clamped) / 100.0 * 10.0).rounded())
+    let bar = String(repeating: "█", count: filled) + String(repeating: "░", count: 10 - filled)
+    let percent = "\(clamped)%"
+    if detail.isEmpty { return "[\(bar)] \(percent)" }
+    if detail.contains("%") { return "[\(bar)] \(detail)" }
+    return "[\(bar)] \(detail) · \(percent)"
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    willPresent notification: UNNotification,
+    withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    if notification.request.identifier == Self.downloadNotificationIdentifier {
+      // 前台时只安静写入通知中心，不弹出横幅打断操作。
+      if #available(iOS 14.0, *) {
+        completionHandler([.list])
+      } else {
+        completionHandler([])
+      }
+      return
+    }
+    completionHandler([.banner, .sound])
   }
 
   // MARK: - yunx/background_keepalive
