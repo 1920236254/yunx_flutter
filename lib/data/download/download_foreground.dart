@@ -8,7 +8,11 @@
 
 import 'package:flutter/services.dart';
 
-/// Android 前台下载服务。缺失通道时静默降级为前台下载。
+/// 下载前台通知服务。
+///
+/// Android 走 `DownloadForegroundService` 前台服务进度通知；
+/// iOS 走 `UNUserNotificationCenter` 本地通知（首次下载时请求通知权限），
+/// 在通知中心/锁屏展示文件名、进度条与速度。缺失通道时静默降级为前台下载。
 class DownloadForeground {
   const DownloadForeground();
 

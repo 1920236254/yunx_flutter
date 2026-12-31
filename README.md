@@ -16,7 +16,7 @@
 
 本仓库是 [云析 YunX](https://github.com/CYQawa/YunX) Android 版（Kotlin / Jetpack Compose）的 **Flutter 重写工程**。
 
-> **状态：主要功能已完成迁移。** 解析、账号、云盘、上传、下载、在线播放、书签、公告、设置等链路均已接入，仍在持续对齐 Android 原版细节。Android 版已可直接安装；Windows 桌面版已适配布局、下载目录、网页登录、内置播放器与桌面设置；iOS 已接入 Gopeed 下载内核、后台/锁屏保活、链接唤起和保存到本地。
+> **状态：主要功能已完成迁移。** 解析、账号、云盘、上传、下载、在线播放、书签、公告、设置等链路均已接入，仍在持续对齐 Android 原版细节。Android 版已可直接安装；Windows 桌面版已适配布局、下载目录、网页登录、内置播放器与桌面设置；iOS 已接入 Gopeed 下载内核、后台/锁屏保活、下载进度通知、链接唤起和保存到本地。
 
 下载引擎使用 [Gopeed](https://github.com/GopeedLab/gopeed) 内核。
 
@@ -27,7 +27,7 @@
   > 哔哩哔哩 DASH 分轨合轨尚未接入，当前走单文件直链；微博/抖音动图按静态图保存。
 - **多账号**：网页登录、Cookie、Token 三种方式，多账号切换与凭证失效标记。
 - **个人网盘**：目录浏览、缩略图、新建文件夹、重命名、移动、删除、取直链、上传、转存与创建分享（按平台能力）。
-- **下载**：Gopeed 内核，多线程分片与断点续传；并发数与线程数设置、自定义下载目录、前台通知、锁屏继续；完成后可打开、删除或直接安装 APK。iOS 端已接入 Gopeed 静态内核，下载期间通过 `UIBackgroundModes=audio` 静音音频保活，支持保存到「文件」App、自定义下载目录（security-scoped bookmark 跨重启恢复）、长按操作、系统分享、发送到电脑（Range/206 + 二维码）与迅雷视频通道首包探测；Android 端支持系统分享面板与文本唤起。
+- **下载**：Gopeed 内核，多线程分片与断点续传；并发数与线程数设置、自定义下载目录、前台通知、锁屏继续；完成后可打开、删除或直接安装 APK。iOS 端已接入 Gopeed 静态内核，下载期间通过 `UIBackgroundModes=audio` 静音音频保活，首次下载会请求通知权限，并在通知中心/锁屏持续更新文件名、进度条与下载速度；支持保存到「文件」App、自定义下载目录（security-scoped bookmark 跨重启恢复）、长按操作、系统分享、发送到电脑（Range/206 + 二维码）与迅雷视频通道首包探测；Android 端支持系统分享面板与文本唤起。
 - **预览**：图片与文本在线查看；视频、音频使用内置 media_kit 播放器，自动携带与下载一致的 Referer / User-Agent / Cookie，支持 HLS。下载完成任务的长按面板可直接查看详情与在线预览。
 - **解析历史**：成功解析的视频与网盘分享自动保存在本机，支持关键词搜索、分类筛选、复制链接/提取码、再次解析、删除与清空；最多保留 200 条。
 - **链接唤起**：Android 上可从浏览器「打开方式」、系统分享或长按选中文字直接进入解析；iOS 通过 URL Scheme `yunx://resolve?url=...&pwd=...` 唤起；设置页可按平台启停。
@@ -41,7 +41,7 @@
 |---|---|
 | Android | 主要功能已迁移，持续对齐原版 |
 | Windows | 已适配桌面布局、WebView2 网页登录、文件保存目录与桌面设置 |
-| iOS | 已接入 Gopeed 下载内核（从 Gopeed 源码经 gomobile bind 构建 `Gopeed.xcframework`）、WKWebView 网页登录 Cookie 桥、相册保存图片、保存到本地/自定义目录、后台锁屏下载保活、`yunx://` 链接唤起；IPA 未签名，需自行签名安装 |
+| iOS | 已接入 Gopeed 下载内核（从 Gopeed 源码经 gomobile bind 构建 `Gopeed.xcframework`）、WKWebView 网页登录 Cookie 桥、相册保存图片、保存到本地/自定义目录、后台锁屏下载保活、下载进度本地通知、`yunx://` 链接唤起；IPA 未签名，需自行签名安装 |
 
 ## 构建
 
@@ -128,7 +128,7 @@ python3 tool/ios/gen_app_icons.py
 flutter build ios --release --no-codesign
 ```
 
-`tool/ios/apply_ios_patches.py` 会把 Bundle ID 改为 `com.yunx.flutter`、写入显示名「云析」与权限说明、注册 `yunx` URL Scheme、开启 `UIBackgroundModes=audio` 和 ATS 白名单例外，并用 `tool/ios/AppDelegate.swift` 覆盖模板 AppDelegate（含 `yunx/system`、`yunx/webview_cookie`、`yunx/download_storage`、`yunx/gopeed`、`yunx/deep_links`、`yunx/background_keepalive` 原生通道桥）。补丁还会在 xcconfig 中追加 `ios/Frameworks/Gopeed.xcframework/ios-arm64` 搜索路径和 `-framework Gopeed -lresolv` 链接参数。
+`tool/ios/apply_ios_patches.py` 会把 Bundle ID 改为 `com.yunx.flutter`、写入显示名「云析」与权限说明、注册 `yunx` URL Scheme、开启 `UIBackgroundModes=audio` 和 ATS 白名单例外，并用 `tool/ios/AppDelegate.swift` 覆盖模板 AppDelegate（含 `yunx/system`、`yunx/webview_cookie`、`yunx/download_storage`、`yunx/gopeed`、`yunx/deep_links`、`yunx/background_keepalive`、`yunx/download_service` 原生通道桥）。补丁还会在 xcconfig 中追加 `ios/Frameworks/Gopeed.xcframework/ios-arm64` 搜索路径和 `-framework Gopeed -lresolv` 链接参数。
 
 GitHub Actions 的 `build.yml` 中 `quality` 任务会在 push / pull_request 时运行 `flutter analyze` 与 `flutter test`；`workflow_dispatch` 触发构建时，`iOS 未签名 IPA` job 会自动完成 Gopeed 内核构建、工程生成、补丁、图标、编译与打包（产物 `yunx-ios-unsigned.ipa`，勾选 release 时上传到 GitHub Release）。该 IPA 未签名，需用证书重签（Sideloadly、AltStore 等）后才能安装到真机。真机验收步骤见 [docs/ios-smoke-test.md](docs/ios-smoke-test.md)。
 

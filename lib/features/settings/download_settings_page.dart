@@ -78,15 +78,15 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
               ],
             ),
             const SizedBox(height: 20),
-            if (AppPlatform.isAndroid) ...[
+            if (AppPlatform.isAndroid || AppPlatform.isIOS) ...[
               const _SectionLabel('通知与后台'),
               _SettingsCard(
                 children: [
                   _SwitchRow(
                     icon: Icons.notifications_outlined,
-                    title: '通知栏下载进度',
+                    title: AppPlatform.isIOS ? '通知中心下载进度' : '通知栏下载进度',
                     subtitle: settings.notificationShowSpeed
-                        ? '完整通知：进度条 + 下载速度'
+                        ? '完整通知：下载进度 + 下载速度'
                         : '简洁通知：只显示进度，隐藏速度',
                     value: settings.notificationShowSpeed,
                     onChanged: (value) async {
@@ -98,12 +98,14 @@ class _DownloadSettingsPageState extends State<DownloadSettingsPage> {
                     icon: Icons.battery_saver_outlined,
                     title: '锁屏后保持下载',
                     subtitle: settings.keepDownloadWhenLocked
-                        ? '使用前台服务保持下载，锁屏后不冻结'
+                        ? (AppPlatform.isIOS
+                              ? '使用后台音频保活，锁屏后继续下载'
+                              : '使用前台服务保持下载，锁屏后不冻结')
                         : '已关闭，锁屏后系统可能暂停下载',
                     value: settings.keepDownloadWhenLocked,
                     onChanged: (value) async {
                       await settings.setKeepDownloadWhenLocked(value);
-                      if (value && mounted) {
+                      if (value && mounted && AppPlatform.isAndroid) {
                         final snapshot =
                             _permissionSnapshot ?? await _permissions.status();
                         if (!snapshot.batteryIgnored) {
