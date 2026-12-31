@@ -86,7 +86,7 @@ void main() {
           .setMockMethodCallHandler(channel, null),
     );
 
-    const storage = DownloadStorage();
+    const storage = DownloadStorage(desktopOverride: false, iosOverride: false);
     final saved = await storage.save(
       path: '/tmp/文件.bin',
       fileName: '文件.bin',
@@ -124,7 +124,7 @@ void main() {
           .setMockMethodCallHandler(channel, null),
     );
 
-    const storage = DownloadStorage();
+    const storage = DownloadStorage(desktopOverride: false, iosOverride: false);
     expect(
       await storage.installApk(fileName: '更新.apk'),
       ApkInstallResult.notFound,
@@ -182,6 +182,45 @@ void main() {
     expect(
       calls.last.arguments['path'],
       '/var/mobile/Containers/Data/Application/云析/Documents/Downloads/文件.bin',
+    );
+  });
+
+  test('iOS 文件导出结果区分已保存与取消', () async {
+    const channel = MethodChannel('yunx/download_storage');
+    var result = 'saved';
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+          if (call.method == 'openFile') return result;
+          return null;
+        });
+    addTearDown(
+      () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null),
+    );
+
+    const storage = DownloadStorage(iosOverride: true);
+    expect(
+      await storage.open(
+        uri: '/var/mobile/Containers/Data/Application/yunx/电影.mp4',
+        mimeType: 'video/mp4',
+      ),
+      DownloadOpenResult.saved,
+    );
+    result = 'cancelled';
+    expect(
+      await storage.open(
+        uri: '/var/mobile/Containers/Data/Application/yunx/电影.mp4',
+        mimeType: 'video/mp4',
+      ),
+      DownloadOpenResult.cancelled,
+    );
+    result = '';
+    expect(
+      await storage.open(
+        uri: '/var/mobile/Containers/Data/Application/yunx/电影.mp4',
+        mimeType: 'video/mp4',
+      ),
+      DownloadOpenResult.opened,
     );
   });
 
