@@ -166,6 +166,54 @@ class _FakeForeground extends DownloadForeground {
   Future<void> stop() async {}
 }
 
+class _RecordingForeground extends DownloadForeground {
+  final updates = <Map<String, Object>>[];
+  int startCalls = 0;
+  int stopCalls = 0;
+
+  @override
+  Future<void> start() async {
+    startCalls++;
+  }
+
+  @override
+  Future<void> update({
+    required String title,
+    required int progress,
+    required String text,
+  }) async {
+    updates.add({'title': title, 'progress': progress, 'text': text});
+  }
+
+  @override
+  Future<void> stop() async {
+    stopCalls++;
+  }
+}
+
+class _ProgressingGopeed extends _FakeGopeed {
+  int statusCalls = 0;
+
+  @override
+  Future<GopeedTaskStatus> taskStatus(String id) async {
+    statusCalls++;
+    if (statusCalls <= 4) {
+      return const GopeedTaskStatus(
+        status: 'running',
+        downloaded: 2,
+        total: 4,
+        speed: 1024,
+      );
+    }
+    return const GopeedTaskStatus(
+      status: 'done',
+      downloaded: 4,
+      total: 4,
+      speed: 0,
+    );
+  }
+}
+
 void main() {
   test('保存到下载目录前先取文件大小，避免源文件被删除后报错', () async {
     final db = AppDatabase.memory();
@@ -364,6 +412,53 @@ void main() {
     expect(current?.status, DownloadStatus.completed);
     expect(current?.fileName, '相册/2024/a.bin');
     expect(storage.lastFileName, '相册/2024/a.bin');
+  });
+
+  test('下载中的文件名、百分比和速度会同步给通知', () async {
+    final db = AppDatabase.memory();
+    addTearDown(db.close);
+    final temp = await Directory.systemTemp.createTemp('yunx-notify-test');
+    addTearDown(() => temp.delete(recursive: true));
+    final repository = DownloadRepository(db);
+    final foreground = _RecordingForeground();
+    final controller = DownloadController(
+      repository: repository,
+      storage: _DeletingStorage(),
+      foreground: foreground,
+      gopeed: _ProgressingGopeed(),
+      downloadRoot: () async => temp,
+    );
+    addTearDown(controller.dispose);
+    await controller.start();
+
+    final row = await controller.enqueue(
+      const DownloadRequest(
+        url: 'https://example.com/notify.apk',
+        fileName: 'notify.apk',
+      ),
+    );
+    expect(row, isNotNull);
+
+    for (var i = 0; i < 40 && foreground.updates.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    expect(foreground.startCalls, greaterThan(0));
+    expect(foreground.updates, isNotEmpty);
+    final update = foreground.updates.first;
+    expect(update['title'], 'notify.apk');
+    expect(update['progress'], 50);
+    expect(update['text'], contains('50%'));
+    expect(update['text'], contains('KB/s'));
+
+    for (var i = 0; i < 80; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      final current = await repository.byId(row!.id);
+      if (current?.status == DownloadStatus.completed) break;
+    }
+    for (var i = 0; i < 20 && foreground.stopCalls == 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    expect(foreground.stopCalls, greaterThan(0));
   });
 
   test('大量任务只同时运行设置页指定的数量', () async {
